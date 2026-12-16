@@ -157,6 +157,7 @@ tr{break-inside:avoid}
   <div id="pane-don" hidden>
   <div class="box">
     <h2>المتبرعون</h2>
+    <button class="edit-only" id="btnPaste" style="width:100%;margin-bottom:10px">لصق لائحة واتساب</button>
     <div class="tw"><table>
       <thead><tr><th>الاسم</th><th>المبلغ</th><th></th></tr></thead>
       <tbody id="dtb"></tbody>
@@ -771,6 +772,23 @@ $('btnBulk').onclick = async () => {
     msg.className = left.length ? 'err' : 'ok';
     msg.textContent = [fresh.length ? 'تمت إضافة ' + fresh.length + ' متبرع' : 'لا أسماء جديدة', ...notes].join('. ') + '.';
   } catch (e) { msg.textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
+};
+
+/* نسخ الرسالة في واتساب ثم ضغطة واحدة هنا: تُلصق وتُعرض للتأكيد */
+$('btnPaste').onclick = async () => {
+  const box = $('bulk').closest('details');
+  let text;
+  try { text = await navigator.clipboard.readText(); }
+  catch (e) {
+    box.open = true; box.scrollIntoView(); $('bulk').focus();
+    toast('اضغط مطولاً في المربع ثم اختر «لصق»');
+    return;
+  }
+  if (!text.trim()) { toast('لا يوجد نص منسوخ. انسخ الرسالة من واتساب أولاً.'); return; }
+  box.open = true;
+  $('bulk').value = text;
+  await $('btnBulk').onclick();
+  box.scrollIntoView();
 };
 
 $('btnDelAll').onclick = async () => {
