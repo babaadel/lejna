@@ -268,6 +268,7 @@ tr{break-inside:avoid}
     </div>
     <p class="sum" id="rinfo" style="margin:10px 0 0"></p>
   </div>
+  <button class="noprint" id="btnShare" style="width:100%;margin-bottom:12px" disabled>مشاركة PDF إلى واتساب</button>
   <div id="rbody"></div>
 </section>
 
@@ -641,6 +642,74 @@ function fitText() {
     if (len > max) t.setAttribute('font-size', Number(t.getAttribute('font-size')) * max / len);
   });
 }
+/* ملف PDF من صفحات التقرير نفسها: يُنشأ في الذاكرة ويُشارك مباشرة دون تنزيله */
+let pdfFile = null;
+function drawPage(page, cv) {
+  const g = cv.getContext('2d'), k = cv.width / PW;
+  g.setTransform(k, 0, 0, k, 0, 0);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, PW, PH);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const e of page.children) {
+    const a = n => e.getAttribute(n);
+    g.fillStyle = a('fill');
+    if (e.tagName === 'rect') {
+      g.fillRect(+a('x'), +a('y'), +a('width'), +a('height'));
+      g.strokeStyle = '#000'; g.lineWidth = 1.5;
+      g.strokeRect(+a('x'), +a('y'), +a('width'), +a('height'));
+    } else {
+      g.direction = a('direction') || 'rtl';
+      g.font = '700 ' + a('font-size') + 'px Tajawal, system-ui, sans-serif';
+      g.fillText(e.textContent, +a('x'), +a('y'));
+    }
+  }
+}
+/* PDF بسيط: كل صفحة صورة JPEG على ورقة A4 */
+function pdfFrom(images, w, h) {
+  const enc = new TextEncoder(), parts = [], offs = [];
+  let len = 0;
+  const put = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (n, dict, stream) => {
+    offs[n] = len;
+    put(n + ' 0 obj\n' + dict + '\n');
+    if (stream) { put('stream\n'); put(stream); put('\nendstream\n'); }
+    put('endobj\n');
+  };
+  const W = 595.28, H = 841.89, M = 22, iw = W - 2 * M, ih = iw * h / w;
+  put('%PDF-1.4\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, '<< /Type /Pages /Count ' + images.length + ' /Kids [' + images.map((_, i) => (3 + i * 3) + ' 0 R').join(' ') + '] >>');
+  images.forEach((img, i) => {
+    const p = 3 + i * 3;
+    const draw = enc.encode('q ' + iw.toFixed(2) + ' 0 0 ' + ih.toFixed(2) + ' ' + M + ' ' + ((H - ih) / 2).toFixed(2) + ' cm /I Do Q');
+    obj(p, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /XObject << /I ' + (p + 2) + ' 0 R >> >> /Contents ' + (p + 1) + ' 0 R >>');
+    obj(p + 1, '<< /Length ' + draw.length + ' >>', draw);
+    obj(p + 2, '<< /Type /XObject /Subtype /Image /Width ' + w + ' /Height ' + h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + img.length + ' >>', img);
+  });
+  const total = 3 + images.length * 3, xref = len;
+  put('xref\n0 ' + total + '\n0000000000 65535 f \n' + offs.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join(''));
+  put('trailer\n<< /Size ' + total + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF');
+  return new Blob(parts, { type: 'application/pdf' });
+}
+/* يُجهَّز الملف مع عرض التقرير، لأن الهاتف لا يسمح بالمشاركة إلا فور الضغط */
+async function prepareShare(seq, title) {
+  const cv = document.createElement('canvas');
+  cv.width = 1600; cv.height = Math.round(1600 * PH / PW);
+  const images = [];
+  for (const page of $('rbody').querySelectorAll('.page')) {
+    drawPage(page, cv);
+    const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.9));
+    images.push(new Uint8Array(await blob.arrayBuffer()));
+    if (seq !== repSeq) return;
+  }
+  pdfFile = new File([pdfFrom(images, cv.width, cv.height)], title + '.pdf', { type: 'application/pdf' });
+  $('btnShare').disabled = false;
+}
+$('btnShare').onclick = async () => {
+  if (!pdfFile) return;
+  if (!navigator.canShare || !navigator.canShare({ files: [pdfFile] })) { toast('هذا الهاتف لا يدعم مشاركة الملف مباشرة'); return; }
+  try { await navigator.share({ files: [pdfFile] }); }
+  catch (e) { if (e.name !== 'AbortError') toast('تعذّرت المشاركة. حاول مرة أخرى.'); }
+};
 let repSeq = 0;
 async function buildReport() {
   const seq = ++repSeq;
@@ -649,6 +718,7 @@ async function buildReport() {
   if (from > to) [from, to] = [to, from];
   const R = $('rbody'); R.textContent = '';
   $('btnPrint').disabled = true;
+  $('btnShare').disabled = true; pdfFile = null;
   $('rinfo').textContent = 'جارٍ التحميل…';
   try {
     const get = async name => (await db.collection(name).where('month', '>=', from).where('month', '<=', to)
@@ -663,6 +733,11 @@ async function buildReport() {
     fitText();
     $('rinfo').textContent = months.length ? 'عدد الصفحات: ' + months.length : 'لا توجد بيانات في هذه الفترة.';
     $('btnPrint').disabled = !months.length;
+    if (months.length) {
+      const label = m => (MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m) + ' ' + m.slice(0, 4);
+      const title = 'تقرير ' + label(months[0]) + (months.length > 1 ? ' - ' + label(months[months.length - 1]) : '');
+      await prepareShare(seq, title);
+    }
   } catch (e) {
     if (seq === repSeq) $('rinfo').textContent = 'تعذّر تحميل البيانات. تحقق من الاتصال.';
   }
