@@ -55,8 +55,8 @@ button.ghost.danger{color:var(--bad);border-color:var(--bad);margin-top:10px}
 .hero{display:block;width:100%;max-width:320px;margin:0 auto 12px;border-radius:10px}
 a{color:var(--main);font-weight:700}
 #rbody{background:#fff;color:#000;padding:6px;border-radius:8px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-table.sheet{border-collapse:collapse;width:100%}
-table.sheet td{border:1px solid #000;padding:6px 4px;text-align:center;font-weight:700}
+.page{display:block;width:100%;aspect-ratio:1000/1414;margin:0 0 12px;background:#fff;font-weight:700}
+@page{size:A4 portrait;margin:8mm}
 body.viewer .edit-only,body.viewer .admin-only{display:none!important}
 [hidden]{display:none!important}
 @media print{
@@ -64,6 +64,9 @@ body.viewer .edit-only,body.viewer .admin-only{display:none!important}
 body{background:#fff;font-size:13pt}
 main{max-width:none;padding:0}
 .noprint{display:none!important}
+#rbody{padding:0;border-radius:0}
+.page{height:99vh;aspect-ratio:auto;margin:0;break-after:page;break-inside:avoid}
+.page:last-child{break-after:auto}
 h2,h3{break-after:avoid}
 tr{break-inside:avoid}
 }
@@ -229,7 +232,7 @@ tr{break-inside:avoid}
     <div class="srow"><span>الباقي</span><b id="s3"></b></div>
     <small id="s4" class="bad"></small>
   </div>
-  <button id="btnReport">تقرير الشهر (PDF)</button>
+  <button id="btnReport">طباعة التقرير (PDF)</button>
   </div>
 
   <div id="pane-ben" class="admin-only" hidden>
@@ -252,6 +255,17 @@ tr{break-inside:avoid}
   <div class="bar noprint">
     <button class="ghost" id="btnRBack">رجوع</button>
     <button id="btnPrint">طباعة / حفظ PDF</button>
+  </div>
+  <div class="box noprint">
+    <label for="rfrom">من شهر</label>
+    <input id="rfrom" type="month" dir="ltr">
+    <label for="rto">إلى شهر</label>
+    <input id="rto" type="month" dir="ltr">
+    <div class="acts" style="margin-top:10px">
+      <button class="ghost" id="btnYear">السنة كاملة</button>
+      <button class="ghost" id="btnOne">شهر واحد</button>
+    </div>
+    <p class="sum" id="rinfo" style="margin:10px 0 0"></p>
   </div>
   <div id="rbody"></div>
 </section>
@@ -522,50 +536,116 @@ const sumAmt = a => a.reduce((t, x) => t + (Number(x.amount) || 0), 0);
 const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'ماي', 'يونيو', 'يوليو', 'أغشت', 'شتمبر', 'أكتوبر', 'نوفمبر', 'دجمبر'];
 const PCOL = ['#e6a0e0', '#f4b183', '#b4c6e7', '#ffe699', '#c5e0b4'];
 const plain = n => String(Number(n) || 0);
-function cell(text, bg, o = {}) {
-  const c = el('td', text, o.num ? 'num' : undefined);
-  c.style.background = bg;
-  if (o.color) c.style.color = o.color;
-  if (o.span) c.colSpan = o.span;
-  if (o.big) c.style.fontSize = '1.25rem';
-  if (o.h) c.style.height = o.h;
-  return c;
+/* كل شهر صفحة واحدة: رسم SVG بمقاس ثابت يتمدد على الورقة كاملة */
+const SVG = 'http://www.w3.org/2000/svg';
+const PW = 1000, PH = 1414;
+const COLS = [320, 180, 320, 180]; // من اليمين: الاسم، المبلغ، الاسم، المبلغ
+function svg(tag, attrs, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
 }
-function buildReport() {
-  const R = $('rbody'); R.textContent = '';
+function cell(text, bg, o = {}) { return { text, bg, ...o }; }
+function buildSheet(m, donors, pharms) {
   const D = sumAmt(donors), P = sumAmt(pharms), rem = D - P;
-  const mi = parseInt(month().slice(5, 7), 10) - 1;
+  const name = MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m;
   const half = Math.ceil(donors.length / 2);
   const right = donors.slice(0, half), left = donors.slice(half);
   const GREEN = '#92d050', YEL = '#ffff00', ORG = '#ed7d31', GOLD = '#ffc000', PUR = '#7030a0', BLUE = '#00b0f0', W = '#fff';
-  const t = el('table', undefined, 'sheet');
+  const rows = []; // [الارتفاع النسبي، الخلايا]
+  const row = (h, ...cells) => rows.push([h, cells]);
 
-  t.appendChild(tr(cell('تبرعات شهر ' + (MONTHS[mi] || month()), '#4ea72e', { span: 4 })));
-  t.appendChild(tr(cell('', W, { span: 4 })));
-  t.appendChild(tr(cell('الاسم', GOLD), cell('المبلغ', PUR, { color: W }), cell('الاسم', GOLD), cell('المبلغ', PUR, { color: W })));
+  row(1.6, cell('تبرعات شهر ' + name + ' ' + m.slice(0, 4), '#4ea72e', { span: 4 }));
+  row(0.5, cell('', W, { span: 4 }));
+  row(1.1, cell('الاسم', GOLD), cell('المبلغ', PUR, { color: W }), cell('الاسم', GOLD), cell('المبلغ', PUR, { color: W }));
   for (let i = 0; i < half; i++) {
     const a = right[i], b = left[i];
-    t.appendChild(tr(
-      cell(a ? a.name : '', W), cell(a ? plain(a.amount) : '', W, { num: true }),
-      cell(b ? b.name : '', W), cell(b ? plain(b.amount) : '', W, { num: true })
-    ));
+    row(1, cell(a ? a.name : '', W), cell(a ? plain(a.amount) : '', W, { num: true }),
+      cell(b ? b.name : '', W), cell(b ? plain(b.amount) : '', W, { num: true }));
   }
-  t.appendChild(tr(cell('المجموع', YEL), cell(plain(sumAmt(right)), ORG, { num: true }),
-    cell('المجموع', YEL), cell(plain(sumAmt(left)), ORG, { num: true })));
+  row(1, cell('المجموع', YEL), cell(plain(sumAmt(right)), ORG, { num: true }),
+    cell('المجموع', YEL), cell(plain(sumAmt(left)), ORG, { num: true }));
 
-  const line = (label, value, lbg, vbg) =>
-    t.appendChild(tr(cell(label, lbg), cell(plain(value), vbg, { span: 3, num: true })));
+  const line = (label, value, lbg, vbg) => row(1, cell(label, lbg), cell(plain(value), vbg, { span: 3, num: true }));
   line('مجموع التبرعات', D, YEL, GREEN);
   pharms.forEach((p, i) => line(p.name, p.amount, PCOL[i % PCOL.length], PCOL[i % PCOL.length]));
   line('المبلغ المدفوع', P, '#c5e5f5', '#c5e5f5');
   line('الباقي بعد العملية', rem, YEL, GREEN);
 
-  t.appendChild(tr(cell('لقد تمت العملية بنجاح والحمد لله من قبل ومن بعد', BLUE, { span: 4 })));
-  if (rem < 0) t.appendChild(tr(cell('ملاحظة: لقد تم تسديد المبلغ الباقي من الفائض المالي الموجود عند اللجنة',
-    BLUE, { span: 4, color: YEL, big: true, h: '90px' })));
-  R.appendChild(t);
+  row(1.2, cell('لقد تمت العملية بنجاح والحمد لله من قبل ومن بعد', BLUE, { span: 4 }));
+  if (rem < 0) row(2.6, cell(['ملاحظة: لقد تم تسديد المبلغ الباقي', 'من الفائض المالي الموجود عند اللجنة'],
+    BLUE, { span: 4, color: YEL, big: true }));
+
+  const unit = (PH - 4) / rows.reduce((t, r) => t + r[0], 0);
+  const page = svg('svg', { class: 'page', viewBox: '0 0 ' + PW + ' ' + PH, direction: 'rtl' });
+  let y = 2;
+  rows.forEach(([rh, cells]) => {
+    const h = rh * unit;
+    let col = 0, x = PW - 2;
+    cells.forEach(c => {
+      let w = 0;
+      for (let i = 0; i < (c.span || 1); i++) w += COLS[col++] * (PW - 4) / PW;
+      x -= w;
+      page.appendChild(svg('rect', { x, y, width: w, height: h, fill: c.bg, stroke: '#000', 'stroke-width': 1.5 }));
+      const lines = [].concat(c.text);
+      const size = Math.min(unit * 0.56, c.big ? 40 : 32);
+      lines.forEach((tx, i) => {
+        const t = svg('text', {
+          x: x + w / 2, y: y + h / 2 + (i - (lines.length - 1) / 2) * size * 1.6,
+          'font-size': size, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+          fill: c.color || '#000', 'data-max': w - 12
+        }, tx);
+        if (c.num) t.setAttribute('direction', 'ltr');
+        page.appendChild(t);
+      });
+      col %= 4;
+    });
+    y += h;
+  });
+  return page;
 }
-$('btnReport').onclick = () => { buildReport(); $('app').hidden = true; $('report').hidden = false; window.scrollTo(0, 0); };
+/* تصغير النص الطويل حتى يبقى داخل خانته */
+function fitText() {
+  $('rbody').querySelectorAll('text').forEach(t => {
+    const max = Number(t.dataset.max), len = t.getComputedTextLength();
+    if (len > max) t.setAttribute('font-size', Number(t.getAttribute('font-size')) * max / len);
+  });
+}
+let repSeq = 0;
+async function buildReport() {
+  const seq = ++repSeq;
+  let from = $('rfrom').value, to = $('rto').value;
+  if (!from || !to) return;
+  if (from > to) [from, to] = [to, from];
+  const R = $('rbody'); R.textContent = '';
+  $('btnPrint').disabled = true;
+  $('rinfo').textContent = 'جارٍ التحميل…';
+  try {
+    const get = async name => (await db.collection(name).where('month', '>=', from).where('month', '<=', to)
+      .get({ source: 'server' })).docs.map(d => d.data());
+    const [ds, ps] = await Promise.all([get('donations'), get('pharmacies')]);
+    await document.fonts.ready;
+    if (seq !== repSeq) return;
+    const byTime = (a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12);
+    const months = [...new Set([...ds, ...ps].map(x => x.month))].sort();
+    months.forEach(m => R.appendChild(buildSheet(m,
+      ds.filter(x => x.month === m).sort(byTime), ps.filter(x => x.month === m).sort(byTime))));
+    fitText();
+    $('rinfo').textContent = months.length ? 'عدد الصفحات: ' + months.length : 'لا توجد بيانات في هذه الفترة.';
+    $('btnPrint').disabled = !months.length;
+  } catch (e) {
+    if (seq === repSeq) $('rinfo').textContent = 'تعذّر تحميل البيانات. تحقق من الاتصال.';
+  }
+}
+function setRange(from, to) { $('rfrom').value = from; $('rto').value = to; buildReport(); }
+$('btnReport').onclick = () => {
+  $('app').hidden = true; $('report').hidden = false; window.scrollTo(0, 0);
+  setRange(month(), month());
+};
+$('rfrom').onchange = $('rto').onchange = buildReport;
+$('btnYear').onclick = () => { const y = ($('rfrom').value || month()).slice(0, 4); setRange(y + '-01', y + '-12'); };
+$('btnOne').onclick = () => setRange(month(), month());
 $('btnRBack').onclick = () => { $('report').hidden = true; $('app').hidden = false; };
 $('btnPrint').onclick = () => window.print();
 
