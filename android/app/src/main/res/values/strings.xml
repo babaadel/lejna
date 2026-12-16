@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">لجنة الأدوية</string>
     <string name="asset_statements" translatable="false">[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"https://babaadel.github.io\"}}]</string>
+    <string name="share_target" translatable="false">{\"action\":\"https://babaadel.github.io/lejna/\",\"method\":\"GET\",\"params\":{\"title\":\"title\",\"text\":\"text\"}}</string>
 </resources>
