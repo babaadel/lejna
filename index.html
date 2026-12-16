@@ -348,6 +348,8 @@ const MF = [{ key: 'drugName', label: 'اسم الدواء', req: true }, { key:
 /* منع تكرار الأسماء: نقارن دون مسافات وتشكيل، مع توحيد أشكال الهمزة والتاء المربوطة */
 const nameKey = s => String(s || '').replace(/[\s\u0640\u064b-\u065f\u0670\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
   .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').toLowerCase();
+// ترتيب أبجدي عربي: أ وإ وا تأتي معاً
+const byName = (a, b) => String(a.name || '').trim().localeCompare(String(b.name || '').trim(), 'ar');
 const sameName = (list, name) => list.find(x => nameKey(x.name) === nameKey(name));
 const monthDonors = async m => (await db.collection('donations').where('month', '==', m).get()).docs.map(d => d.data());
 
@@ -438,11 +440,11 @@ async function start(user) {
   showTab(admin ? 'don' : 'about');
   if (!month()) $('sm').value = new Date().toISOString().slice(0, 7);
   if (admin) unsub.push(db.collection('beneficiaries').orderBy('name').onSnapshot(s => {
-    bens = s.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() }));
+    bens = s.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() })).sort(byName);
     render();
   }, () => { $('blist').textContent = 'تعذّر تحميل المستفيدين.'; }));
   if (admin) unsub.push(db.collection('reserve').orderBy('name').onSnapshot(s => {
-    reserve = s.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() }));
+    reserve = s.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() })).sort(byName);
     render();
     maybeAuto();
   }, () => {}));
@@ -455,8 +457,7 @@ function watchMonth() {
   const m = month();
   if (!m) return;
   unM.push(db.collection('donations').where('month', '==', m).onSnapshot(s => {
-    donors = s.docs.map(d => ({ ref: d.ref, ...d.data() }))
-      .sort((a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12));
+    donors = s.docs.map(d => ({ ref: d.ref, ...d.data() })).sort(byName);
     render();
   }));
   if (adminMode) unM.push(db.collection('medications').where('month', '==', m).onSnapshot(s => {
@@ -658,7 +659,7 @@ async function buildReport() {
     const byTime = (a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12);
     const months = [...new Set([...ds, ...ps].map(x => x.month))].sort();
     months.forEach(m => R.appendChild(buildSheet(m,
-      ds.filter(x => x.month === m).sort(byTime), ps.filter(x => x.month === m).sort(byTime))));
+      ds.filter(x => x.month === m).sort(byName), ps.filter(x => x.month === m).sort(byTime))));
     fitText();
     $('rinfo').textContent = months.length ? 'عدد الصفحات: ' + months.length : 'لا توجد بيانات في هذه الفترة.';
     $('btnPrint').disabled = !months.length;
