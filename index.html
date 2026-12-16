@@ -185,7 +185,17 @@ tr{break-inside:avoid}
   <div id="pane-res" class="admin-only" hidden>
   <div class="box">
     <h2>المبلغ الاحتياطي</h2>
-    <p class="sum">المتبقي في الاحتياطي: <span id="rtot"></span></p>
+    <div class="srow"><span>أرصدة المتبرعين بالاحتياطي</span><b id="rtot" class="num"></b></div>
+    <div class="srow"><span>باقي الأشهر السابقة</span><b id="rsur" class="num"></b></div>
+    <div class="srow"><span><b>مجموع الاحتياطي</b></span><b id="rall" class="num"></b></div>
+    <p id="rcur"></p>
+    <details>
+      <summary>تفصيل باقي كل شهر</summary>
+      <div class="tw"><table>
+        <thead><tr><th>الشهر</th><th>الباقي</th></tr></thead>
+        <tbody id="rmon"></tbody>
+      </table></div>
+    </details>
     <p>أسماء المتبرعين بالاحتياطي. في كل شهر يظهر اسم كل واحد منهم في قائمة المتبرعين بمبلغه الشهري، ويُخصم المبلغ من رصيده تلقائياً.</p>
     <div class="tw"><table>
       <thead><tr><th>الاسم</th><th>الرصيد</th><th>شهرياً</th><th></th></tr></thead>
@@ -426,6 +436,7 @@ function stop() {
   unsub.forEach(f => f()); unM.forEach(f => f());
   unsub = []; unM = []; cur = null;
   bens = []; donors = []; meds = []; pharms = []; reserve = [];
+  allDon = allPh = null;
 }
 async function start(user) {
   let admin = false;
@@ -449,6 +460,8 @@ async function start(user) {
     render();
     maybeAuto();
   }, () => {}));
+  if (admin) unsub.push(db.collection('donations').onSnapshot(s => { allDon = s.docs.map(d => d.data()); render(); }, () => {}));
+  if (admin) unsub.push(db.collection('pharmacies').onSnapshot(s => { allPh = s.docs.map(d => d.data()); render(); }, () => {}));
   watchMonth();
   useShared();
 }
@@ -475,6 +488,26 @@ function watchMonth() {
   }, () => {}));
 }
 $('sm').onchange = watchMonth;
+
+/* ما بقي من كل شهر منتهٍ (التبرعات ناقص الصيدليات) يُضاف إلى الاحتياطي، والعجز يُخصم منه.
+   يُحسب من السجلات مباشرة، فلا يُضاف مرتين ويتبع أي تعديل لاحق. */
+let allDon = null, allPh = null;
+function renderSurplus(balances) {
+  $('rtot').textContent = fmt(balances);
+  const T = $('rmon'); T.textContent = '';
+  if (!allDon || !allPh) { $('rsur').textContent = $('rall').textContent = '…'; $('rcur').textContent = ''; return; }
+  const net = {};
+  allDon.forEach(x => { net[x.month] = (net[x.month] || 0) + (Number(x.amount) || 0); });
+  allPh.forEach(x => { net[x.month] = (net[x.month] || 0) - (Number(x.amount) || 0); });
+  const now = new Date().toISOString().slice(0, 7);
+  const past = Object.keys(net).filter(m => m < now).sort().reverse();
+  const sum = past.reduce((t, m) => t + net[m], 0);
+  $('rsur').textContent = fmt(sum);
+  $('rall').textContent = fmt(balances + sum);
+  $('rcur').textContent = 'باقي الشهر الحالي: ' + fmt(net[now] || 0) + ' (يُضاف بعد انتهاء الشهر).';
+  past.forEach(m => T.appendChild(tr(td((MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m) + ' ' + m.slice(0, 4)), td(fmt(net[m]), 'num'))));
+  if (!past.length) T.appendChild(tr(td('لا توجد أشهر سابقة مسجلة.')));
+}
 
 /* العرض */
 function render() {
@@ -509,7 +542,7 @@ function render() {
     ))
   )));
   if (!reserve.length) RT.appendChild(tr(td('لا يوجد متبرعون في الاحتياطي بعد.')));
-  $('rtot').textContent = fmt(reserve.reduce((t, x) => t + (Number(x.balance) || 0), 0));
+  renderSurplus(reserve.reduce((t, x) => t + (Number(x.balance) || 0), 0));
   const nres = donors.filter(d => d.reserveId).length;
   $('rstat').textContent = nres ? 'طُبّق الاحتياطي على هذا الشهر (' + nres + ' متبرع).' : 'لم يُطبَّق الاحتياطي على هذا الشهر بعد.';
 
