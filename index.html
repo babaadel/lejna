@@ -160,11 +160,14 @@ tr{break-inside:avoid}
   <div class="box">
     <h2>المتبرعون</h2>
     <button class="edit-only" id="btnPaste" style="width:100%;margin-bottom:10px">لصق لائحة واتساب</button>
-    <div class="tw"><table>
-      <thead><tr><th>الاسم</th><th>المبلغ</th><th></th></tr></thead>
-      <tbody id="dtb"></tbody>
-      <tfoot><tr><th>المجموع</th><th class="num" id="dtot"></th><th></th></tr></tfoot>
-    </table></div>
+    <details id="dlist">
+      <summary id="dsum">لائحة المتبرعين</summary>
+      <div class="tw"><table>
+        <thead><tr><th>الاسم</th><th>المبلغ</th><th></th></tr></thead>
+        <tbody id="dtb"></tbody>
+        <tfoot><tr><th>المجموع</th><th class="num" id="dtot"></th><th></th></tr></tfoot>
+      </table></div>
+    </details>
     <div class="edit-only">
     <label for="dn">اسم المتبرع</label>
     <input id="dn">
@@ -554,6 +557,7 @@ function render() {
   )));
   if (!donors.length) T.appendChild(tr(td('لا يوجد متبرعون في هذا الشهر.')));
   $('dtot').textContent = fmt(D);
+  $('dsum').textContent = 'لائحة المتبرعين (' + donors.length + ') · المجموع: ' + fmt(D);
 
   const PT = $('ptb'); PT.textContent = '';
   pharms.forEach(p => PT.appendChild(tr(
