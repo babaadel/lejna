@@ -75,6 +75,8 @@ tr{break-inside:avoid}
 <body class="viewer">
 <main>
 
+<p id="net" class="bad noprint" hidden>دون إنترنت: ما تدخله يُحفظ في الهاتف ويُرفع عند عودة الشبكة.</p>
+
 <section id="login" hidden>
   <h1>لجنة الأدوية المزمنة</h1>
   <div class="box">
@@ -324,6 +326,10 @@ const firebaseConfig = {
 };
 firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth(), db = firebase.firestore();
+// العمل دون إنترنت: البيانات تُحفظ في الهاتف، وما يُدخَل يُرفع وحده عند عودة الشبكة
+db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+// لا ننتظر رد الخادم بعد الكتابة، فلن يرد دون إنترنت
+const save = p => { p.catch(() => alert('رفض الخادم حفظ آخر تعديل.')); };
 const $ = id => document.getElementById(id);
 let toastT;
 function toast(t) {
@@ -362,7 +368,8 @@ const nameKey = s => String(s || '').replace(/[\s\u0640\u064b-\u065f\u0670\u061c
 // ترتيب أبجدي عربي: أ وإ وا تأتي معاً
 const byName = (a, b) => String(a.name || '').trim().localeCompare(String(b.name || '').trim(), 'ar');
 const sameName = (list, name) => list.find(x => nameKey(x.name) === nameKey(name));
-const monthDonors = async m => (await db.collection('donations').where('month', '==', m).get()).docs.map(d => d.data());
+const monthDonors = async m => allDon ? allDon.filter(x => x.month === m)
+  : (await db.collection('donations').where('month', '==', m).get()).docs.map(d => ({ ref: d.ref, ...d.data() }));
 
 /* المشاركة من واتساب: يصل النص في رابط فتح التطبيق، فنملأ به مربع اللصق الجماعي */
 let shared = new URLSearchParams(location.search).get('text') || '';
@@ -397,7 +404,7 @@ async function edit(ref, d, fields) {
   }
   const list = fields === DF ? donors : fields === RF ? reserve : fields === BF ? bens : null;
   if (list && nameKey(upd.name) !== nameKey(d.name) && sameName(list, upd.name)) { alert('هذا الاسم موجود من قبل.'); return; }
-  try { await ref.update(upd); } catch (e) { alert('تعذّر الحفظ. تحقق من الاتصال.'); }
+  save(ref.update(upd));
 }
 function actCell(...btns) { const d = el('div', undefined, 'acts edit-only'); btns.forEach(b => d.appendChild(b)); return d; }
 
@@ -428,23 +435,38 @@ $('btnLoginBack').onclick = () => { $('login').hidden = true; $('app').hidden = 
 $('btnLogin').onclick = async () => {
   $('lerr').textContent = '';
   try { await auth.signInWithEmailAndPassword($('em').value.trim(), $('pw').value); }
-  catch (e) { $('lerr').textContent = 'البريد أو كلمة السر غير صحيحة.'; }
+  catch (e) { $('lerr').textContent = navigator.onLine ? 'البريد أو كلمة السر غير صحيحة.' : 'الدخول يحتاج إلى إنترنت.'; }
 };
-$('btnOut').onclick = () => auth.signOut();
+$('btnOut').onclick = () => {
+  if (!navigator.onLine && !confirm('أنت دون إنترنت: إن خرجت لن تستطيع الدخول حتى تعود الشبكة. خروج؟')) return;
+  auth.signOut();
+};
+const netState = () => { $('net').hidden = navigator.onLine; };
+addEventListener('offline', netState);
+addEventListener('online', () => { netState(); maybeAuto(); });
+netState();
 
 function stop() {
   unsub.forEach(f => f()); unM.forEach(f => f());
   unsub = []; unM = []; cur = null;
   bens = []; donors = []; meds = []; pharms = []; reserve = [];
   allDon = allPh = null;
+  donSynced = false;
 }
 async function start(user) {
   let admin = false;
   if (user) {
-    try {
-      const r = await db.collection('users').doc((user.email || '').toLowerCase()).get();
-      admin = r.exists && r.data().role === 'admin';
-    } catch (e) { admin = false; }
+    const email = (user.email || '').toLowerCase(), key = 'admin:' + email;
+    const check = db.collection('users').doc(email).get().then(r => {
+      const a = r.exists && r.data().role === 'admin';
+      try { if (a) localStorage.setItem(key, '1'); else if (!r.metadata?.fromCache) localStorage.removeItem(key); } catch (e) {}
+      return a;
+    });
+    let known = false;
+    try { known = !!localStorage.getItem(key); } catch (e) {}
+    // من ثبت أنه مشرف سابقاً يدخل فوراً ولو دون إنترنت؛ الحماية الفعلية في قواعد الخادم
+    if (known) { admin = true; check.catch(() => {}); }
+    else admin = await check.catch(() => false);
     if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
   }
   adminMode = admin;
@@ -460,8 +482,17 @@ async function start(user) {
     render();
     maybeAuto();
   }, () => {}));
-  if (admin) unsub.push(db.collection('donations').onSnapshot(s => { allDon = s.docs.map(d => d.data()); render(); }, () => {}));
-  if (admin) unsub.push(db.collection('pharmacies').onSnapshot(s => { allPh = s.docs.map(d => d.data()); render(); }, () => {}));
+  // نسخة كاملة في الهاتف للمشرف، فيعمل كل شيء دون إنترنت
+  if (admin) {
+    unsub.push(db.collection('donations').onSnapshot({ includeMetadataChanges: true }, s => {
+      allDon = s.docs.map(d => ({ ref: d.ref, ...d.data() }));
+      if (!s.metadata?.fromCache) donSynced = true;
+      render(); maybeAuto();
+    }, () => {}));
+    unsub.push(db.collection('pharmacies').onSnapshot(s => { allPh = s.docs.map(d => d.data()); render(); }, () => {}));
+    unsub.push(db.collection('medications').onSnapshot(() => {}, () => {}));
+    unsub.push(db.collection('reserveRuns').onSnapshot(() => {}, () => {}));
+  }
   watchMonth();
   useShared();
 }
@@ -491,7 +522,7 @@ $('sm').onchange = watchMonth;
 
 /* ما بقي من كل شهر منتهٍ (التبرعات ناقص الصيدليات) يُضاف إلى الاحتياطي، والعجز يُخصم منه.
    يُحسب من السجلات مباشرة، فلا يُضاف مرتين ويتبع أي تعديل لاحق. */
-let allDon = null, allPh = null;
+let allDon = null, allPh = null, donSynced = false;
 function renderSurplus(balances) {
   $('rtot').textContent = fmt(balances);
   const T = $('rmon'); T.textContent = '';
@@ -519,7 +550,7 @@ function render() {
   donors.forEach(d => { const k = nameKey(d.name); seen[k] = (seen[k] || 0) + 1; });
   donors.forEach(d => T.appendChild(tr(
     td(d.name + (d.reserveId && adminMode ? ' (احتياطي)' : '') + (adminMode && seen[nameKey(d.name)] > 1 ? ' ⚠ مكرر' : '')), td(fmt(d.amount), 'num'),
-    d.reserveId ? td('') : td(actCell(btn('تعديل', () => edit(d.ref, d, DF)), btn('حذف', () => { if (confirm('حذف ' + d.name + '؟')) d.ref.delete(); })))
+    d.reserveId ? td('') : td(actCell(btn('تعديل', () => edit(d.ref, d, DF)), btn('حذف', () => { if (confirm('حذف ' + d.name + '؟')) save(d.ref.delete()); })))
   )));
   if (!donors.length) T.appendChild(tr(td('لا يوجد متبرعون في هذا الشهر.')));
   $('dtot').textContent = fmt(D);
@@ -527,7 +558,7 @@ function render() {
   const PT = $('ptb'); PT.textContent = '';
   pharms.forEach(p => PT.appendChild(tr(
     td(p.name), td(fmt(p.amount), 'num'),
-    td(actCell(btn('تعديل', () => edit(p.ref, p, PF)), btn('حذف', () => { if (confirm('حذف ' + p.name + '؟')) p.ref.delete(); })))
+    td(actCell(btn('تعديل', () => edit(p.ref, p, PF)), btn('حذف', () => { if (confirm('حذف ' + p.name + '؟')) save(p.ref.delete()); })))
   )));
   if (!pharms.length) PT.appendChild(tr(td('لم تُسجَّل صيدليات في هذا الشهر.')));
   $('ptot').textContent = fmt(P);
@@ -538,7 +569,7 @@ function render() {
     td(actCell(
       btn('+ رصيد', () => addBalance(r)),
       btn('تعديل', () => edit(r.ref, r, RF)),
-      btn('حذف', () => { if (confirm('حذف ' + r.name + ' من الاحتياطي؟')) r.ref.delete(); })
+      btn('حذف', () => { if (confirm('حذف ' + r.name + ' من الاحتياطي؟')) save(r.ref.delete()); })
     ))
   )));
   if (!reserve.length) RT.appendChild(tr(td('لا يوجد متبرعون في الاحتياطي بعد.')));
@@ -561,7 +592,7 @@ function render() {
     info.append(el('b', b.name), el('small', [b.notes, mine.length ? mine.length + ' دواء - ' + fmt(sumMeds(mine)) : 'لا أدوية هذا الشهر'].filter(Boolean).join(' - ')));
     const acts = el('div', undefined, 'acts');
     acts.append(btn('فتح', () => openDetail(b.id), 'sm'), btn('تعديل', () => edit(b.ref, b, BF), 'ghost sm edit-only'),
-      btn('حذف', () => { if (confirm('حذف ' + b.name + '؟')) b.ref.delete(); }, 'ghost sm edit-only'));
+      btn('حذف', () => { if (confirm('حذف ' + b.name + '؟')) save(b.ref.delete()); }, 'ghost sm edit-only'));
     const box = el('div', undefined, 'box row');
     box.append(info, acts);
     L.appendChild(box);
@@ -588,7 +619,7 @@ function renderDetail() {
   const T = $('mtb'); T.textContent = '';
   mine.forEach(m => T.appendChild(tr(
     td(m.drugName), td(String(m.qty), 'num'), td(fmt(m.price), 'num'), td(fmt(lineTotal(m)), 'num'),
-    td(actCell(btn('تعديل', () => edit(m.ref, m, MF)), btn('حذف', () => { if (confirm('حذف ' + m.drugName + '؟')) m.ref.delete(); })))
+    td(actCell(btn('تعديل', () => edit(m.ref, m, MF)), btn('حذف', () => { if (confirm('حذف ' + m.drugName + '؟')) save(m.ref.delete()); })))
   )));
   if (!mine.length) T.appendChild(tr(td('لا توجد أدوية لهذا الشهر.')));
   $('mtot').textContent = fmt(sumMeds(mine));
@@ -754,9 +785,10 @@ async function buildReport() {
   $('btnShare').disabled = true; pdfFile = null;
   $('rinfo').textContent = 'جارٍ التحميل…';
   try {
-    const get = async name => (await db.collection(name).where('month', '>=', from).where('month', '<=', to)
-      .get({ source: 'server' })).docs.map(d => d.data());
-    const [ds, ps] = await Promise.all([get('donations'), get('pharmacies')]);
+    // المشرف: من النسخة المحفوظة. الزائر: من الخادم، أو مما حُفظ إن انقطعت الشبكة
+    const get = async (name, all) => all ? all.filter(x => x.month >= from && x.month <= to)
+      : (await db.collection(name).where('month', '>=', from).where('month', '<=', to).get()).docs.map(d => d.data());
+    const [ds, ps] = await Promise.all([get('donations', allDon), get('pharmacies', allPh)]);
     await document.fonts.ready;
     if (seq !== repSeq) return;
     const byTime = (a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12);
@@ -795,7 +827,7 @@ $('btnDon').onclick = async () => {
     const dup = sameName(await monthDonors(month()), name);
     if (dup) { $('derr').textContent = 'الاسم مسجل في هذا الشهر: ' + dup.name + ' (' + fmt(dup.amount) + '). عدّل مبلغه، أو أضف لقباً إن كان شخصاً آخر.'; return; }
     if (!confirm('تأكيد الحفظ:\nالمتبرع: ' + name + '\nالمبلغ: ' + fmt(amount))) return;
-    await db.collection('donations').add({ month: month(), name, amount, createdAt: stamp() });
+    save(db.collection('donations').add({ month: month(), name, amount, createdAt: stamp() }));
     $('dn').value = $('da').value = '';
     toast('تم حفظ المتبرع ✓');
     $('dn').focus();
@@ -873,7 +905,7 @@ $('btnBulk').onclick = async () => {
           month: m, name: x.name, amount: x.amount,
           createdAt: firebase.firestore.Timestamp.fromMillis(base + i + k)
         }));
-        await b.commit();
+        save(b.commit());
       }
       toast('تمت إضافة ' + fresh.length + ' متبرع ✓');
     }
@@ -906,13 +938,13 @@ $('btnDelAll').onclick = async () => {
   if (!confirm('سيتم حذف ' + n + ' متبرع من شهر ' + month() + ' نهائياً. هل أنت متأكد؟')) return;
   if (!confirm('تأكيد أخير: لا يمكن التراجع عن الحذف (وتعود مبالغ الاحتياطي إلى أرصدة أصحابها). حذف جميع المتبرعين؟')) return;
   try {
-    if (list.some(d => d.reserveId)) await undoReserve(month());
-    const q = await db.collection('donations').where('month', '==', month()).get();
-    const docs = q.docs;
+    const m = month();
+    if (list.some(d => d.reserveId)) await undoReserve(m);
+    const docs = await monthDonors(m);
     for (let i = 0; i < docs.length; i += 400) {
       const b = db.batch();
       docs.slice(i, i + 400).forEach(d => b.delete(d.ref));
-      await b.commit();
+      save(b.commit());
     }
     toast('تم حذف ' + n + ' متبرع');
   } catch (e) { alert('تعذّر الحذف. تحقق من الاتصال.'); }
@@ -920,6 +952,8 @@ $('btnDelAll').onclick = async () => {
 
 /* الاحتياطي */
 function maybeAuto() {
+  // التطبيق التلقائي مع الإنترنت فقط، حتى لا يعمل على بيانات قديمة. دون إنترنت يُطبَّق بالزر
+  if (!navigator.onLine || !donSynced) return;
   if (!adminMode || applying || !runLoaded || runExists) return;
   if (month() !== new Date().toISOString().slice(0, 7)) return;
   if (!reserve.some(r => (Number(r.balance) || 0) > 0 && (Number(r.monthly) || 0) > 0)) return;
@@ -931,52 +965,72 @@ async function applyReserve(m, auto) {
   applying = true;
   let n = 0, total = 0, skipped = 0;
   try {
+    const list = reserve.slice();
     const entered = (await monthDonors(m)).map(x => nameKey(x.name));
-    await db.runTransaction(async tx => {
+    // w: معاملة (مع الإنترنت) أو دفعة (دونه). معرّف ثابت للتبرع فلا يتكرر لو طُبّق من هاتفين
+    const write = (w, items) => {
       n = 0; total = 0; skipped = 0;
-      const have = new Set(entered);
-      const snaps = await Promise.all(reserve.map(r => tx.get(r.ref)));
-      const base = Date.now();
-      snaps.forEach((sn, i) => {
-        if (!sn.exists) return;
-        const d = sn.data();
+      const have = new Set(entered), base = Date.now();
+      items.forEach(({ ref, id, d }, i) => {
         const bal = Number(d.balance) || 0, mo = Number(d.monthly) || 0;
         const amt = Math.min(mo, bal);
         if (d.lastMonth === m || amt <= 0) return;
         if (have.has(nameKey(d.name))) { skipped++; return; } // مسجل يدوياً: لا يتكرر ولا يُخصم
         have.add(nameKey(d.name));
-        tx.set(db.collection('donations').doc(), {
-          month: m, name: d.name, amount: amt, reserveId: sn.id,
+        w.set(db.collection('donations').doc('res_' + m + '_' + id), {
+          month: m, name: d.name, amount: amt, reserveId: id,
           createdAt: firebase.firestore.Timestamp.fromMillis(base + i)
         });
-        tx.update(sn.ref, { balance: bal - amt, lastMonth: m });
+        w.update(ref, { balance: bal - amt, lastMonth: m });
         n++; total += amt;
       });
-      tx.set(db.collection('reserveRuns').doc(m), { month: m, count: n, at: stamp() });
-    });
+      w.set(db.collection('reserveRuns').doc(m), { month: m, count: n, at: stamp() });
+    };
+    let done = false;
+    if (navigator.onLine) {
+      try {
+        await db.runTransaction(async tx => {
+          const snaps = await Promise.all(list.map(r => tx.get(r.ref)));
+          write(tx, snaps.map((sn, i) => sn.exists ? { ref: list[i].ref, id: list[i].id, d: sn.data() } : null).filter(Boolean));
+        });
+        done = true;
+      } catch (e) { if (auto) throw e; }
+    }
+    if (!done && !auto) {
+      const b = db.batch();
+      write(b, list.map(r => ({ ref: r.ref, id: r.id, d: r })));
+      save(b.commit());
+    }
     if (n) toast('أُضيف ' + n + ' متبرع من الاحتياطي (' + fmt(total) + ') ✓' + (skipped ? ' - ' + skipped + ' مسجل من قبل' : ''));
     else if (skipped) toast(skipped + ' من الاحتياطي مسجل من قبل في هذا الشهر، فلم يُخصم منه.');
     else if (!auto) toast('لا يوجد ما يُطبَّق: الجميع مُطبَّق أو رصيده منتهٍ.');
-  } catch (e) { toast('تعذّر تطبيق الاحتياطي. تحقق من الاتصال.'); }
+  } catch (e) { toast('تعذّر تطبيق الاحتياطي.'); }
   applying = false;
 }
 
 async function undoReserve(m) {
-  const q = await db.collection('donations').where('month', '==', m).get();
-  const mine = q.docs.filter(d => d.data().reserveId);
-  await db.runTransaction(async tx => {
-    const sums = {};
-    mine.forEach(d => { const x = d.data(); sums[x.reserveId] = (sums[x.reserveId] || 0) + (Number(x.amount) || 0); });
-    const ids = Object.keys(sums);
-    const snaps = await Promise.all(ids.map(id => tx.get(db.collection('reserve').doc(id))));
-    mine.forEach(d => tx.delete(d.ref));
-    snaps.forEach((sn, i) => {
-      if (!sn.exists) return;
-      const d = sn.data();
-      tx.update(sn.ref, { balance: (Number(d.balance) || 0) + sums[ids[i]], lastMonth: d.lastMonth === m ? null : (d.lastMonth || null) });
-    });
-    tx.set(db.collection('reserveRuns').doc(m), { month: m, undone: true, at: stamp() });
-  });
+  const mine = (await monthDonors(m)).filter(d => d.reserveId);
+  const sums = {};
+  mine.forEach(d => { sums[d.reserveId] = (sums[d.reserveId] || 0) + (Number(d.amount) || 0); });
+  const ids = Object.keys(sums);
+  const write = (w, items) => {
+    mine.forEach(d => w.delete(d.ref));
+    items.forEach(({ ref, id, d }) => w.update(ref, { balance: (Number(d.balance) || 0) + sums[id], lastMonth: d.lastMonth === m ? null : (d.lastMonth || null) }));
+    w.set(db.collection('reserveRuns').doc(m), { month: m, undone: true, at: stamp() });
+  };
+  if (navigator.onLine) {
+    try {
+      await db.runTransaction(async tx => {
+        const refs = ids.map(id => db.collection('reserve').doc(id));
+        const snaps = await Promise.all(refs.map(r => tx.get(r)));
+        write(tx, snaps.map((sn, i) => sn.exists ? { ref: refs[i], id: ids[i], d: sn.data() } : null).filter(Boolean));
+      });
+      return mine.length;
+    } catch (e) {}
+  }
+  const b = db.batch();
+  write(b, reserve.filter(r => r.id in sums).map(r => ({ ref: r.ref, id: r.id, d: r })));
+  save(b.commit());
   return mine.length;
 }
 
@@ -986,10 +1040,10 @@ async function addBalance(r) {
   const n = parseFloat(v.trim());
   if (isNaN(n) || n <= 0) { alert('قيمة غير صالحة.'); return; }
   try {
-    await r.ref.update({
+    save(r.ref.update({
       balance: firebase.firestore.FieldValue.increment(n),
       deposited: firebase.firestore.FieldValue.increment(n)
-    });
+    }));
     toast('تمت إضافة الرصيد ✓');
   } catch (e) { alert('تعذّر الحفظ. تحقق من الاتصال.'); }
 }
@@ -1001,7 +1055,7 @@ $('btnRes').onclick = async () => {
   if (sameName(reserve, name)) { $('rerr').textContent = 'هذا الاسم موجود في الاحتياطي. استعمل «+ رصيد».'; return; }
   if (!confirm('تأكيد الحفظ:\nالمتبرع: ' + name + '\nالمودَع: ' + fmt(amount) + '\nالشهري: ' + fmt(monthly))) return;
   try {
-    await db.collection('reserve').add({ name, balance: amount, deposited: amount, monthly, lastMonth: null, createdAt: stamp() });
+    save(db.collection('reserve').add({ name, balance: amount, deposited: amount, monthly, lastMonth: null, createdAt: stamp() }));
     $('rn').value = $('ra').value = '';
     toast('تمت الإضافة إلى الاحتياطي ✓');
   } catch (e) { $('rerr').textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
@@ -1026,7 +1080,7 @@ $('btnPh').onclick = async () => {
   if (!name || isNaN(amount)) { $('perr').textContent = 'اكتب اسم الصيدلية والمبلغ.'; return; }
   if (!confirm('تأكيد الحفظ:\nالصيدلية: ' + name + '\nالمبلغ المدفوع: ' + fmt(amount))) return;
   try {
-    await db.collection('pharmacies').add({ month: month(), name, amount, createdAt: stamp() });
+    save(db.collection('pharmacies').add({ month: month(), name, amount, createdAt: stamp() }));
     $('pn').value = $('pa').value = '';
     toast('تم حفظ الصيدلية ✓');
     $('pn').focus();
@@ -1040,7 +1094,7 @@ $('btnAdd').onclick = async () => {
   if (sameName(bens, name)) { $('aerr').textContent = 'هذا المستفيد مسجل من قبل.'; return; }
   if (!confirm('تأكيد الحفظ:\nالمستفيد: ' + name)) return;
   try {
-    await db.collection('beneficiaries').add({ name, notes: $('nt').value.trim(), active: true, createdAt: stamp() });
+    save(db.collection('beneficiaries').add({ name, notes: $('nt').value.trim(), active: true, createdAt: stamp() }));
     $('nm').value = $('nt').value = '';
     toast('تم حفظ المستفيد ✓');
   } catch (e) { $('aerr').textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
@@ -1052,7 +1106,7 @@ $('btnMed').onclick = async () => {
   if (!drugName || !(qty > 0) || isNaN(price)) { $('merr').textContent = 'اكتب اسم الدواء والكمية والسعر.'; return; }
   if (!confirm('تأكيد الحفظ:\nالدواء: ' + drugName + '\nالكمية: ' + qty + '\nسعر الوحدة: ' + fmt(price))) return;
   try {
-    await db.collection('medications').add({ beneficiaryId: cur, month: month(), drugName, qty, price, createdAt: stamp() });
+    save(db.collection('medications').add({ beneficiaryId: cur, month: month(), drugName, qty, price, createdAt: stamp() }));
     $('mn').value = $('mq').value = $('mp').value = '';
     toast('تم حفظ الدواء ✓');
     $('mn').focus();
