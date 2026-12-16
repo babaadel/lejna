@@ -663,20 +663,42 @@ $('btnDon').onclick = async () => {
   } catch (e) { $('derr').textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
 };
 
+/* اللصق الجماعي: الأرقام هي المبلغ، وما سواها اسم المتبرع حتى لو التصقا */
+const HIDDEN = /[؜​-‏‪-‮⁦-⁩﻿️⃣]|\p{Extended_Pictographic}/gu;
+const CURRENCY = /(?<!\p{L})(?:أوقية|اوقية|أوقيه|اوقيه|أ\.ق|MRU|UM)(?!\p{L})(?:\s*جديدة)?/giu;
+const EDGE = /^[\s\-–—ـ:;=,،؛.…*_+|\/\\'"«»•]+|[\s\-–—ـ:;=,،؛.…*_+|\/\\'"«»•]+$/g;
+const NOT_DONOR = /^(?:المجموع|مجموع|الإجمالي|الاجمالي|تبرعات شهر)/;
+function parseLine(raw) {
+  let s = raw.replace(HIDDEN, '')
+    .replace(/[٠-٩۰-۹]/g, d => d.charCodeAt(0) & 15)
+    .replace(/٫/g, '.')
+    .replace(/(?<![\d.,])\d{1,3}(?:[\s.,٬،']\d{3})+(?!\d)/g, m => m.replace(/\D/g, '')) // 1,000 و 1 000 و 1.000
+    .replace(/(\d),(\d{1,2})(?!\d)/g, '$1.$2')
+    .replace(CURRENCY, ' ')
+    .replace(/\(\s*(\d+(?:\.\d+)?)\s*\)/g, ' $1 ')
+    .trim();
+  const no = s.match(/^(\d{1,3})(\s*[-.)–ـ]|(?=\s))\s*(?=[^\d\s])/); // ترقيم القائمة: 1- أو 2.
+  if (no && (no[2] || no[1].length < 3)) {
+    if (/\d/.test(s.slice(no[0].length))) s = s.slice(no[0].length);
+    else if (no[2] && Number(no[1]) < 100) return null; // رقم ترتيب بلا مبلغ
+  }
+  const parts = s.split(/(\d+(?:\.\d+)?)/);
+  const texts = parts.filter((_, i) => i % 2 === 0).map(t => t.replace(EDGE, '').replace(/^و\s+/, '').replace(/\s+/g, ' '));
+  const nums = parts.filter((_, i) => i % 2).map(Number);
+  const head = texts[0], tail = texts[texts.length - 1];
+  let pairs = null;
+  if (nums.length === 1 && !(head && tail)) pairs = [[head || tail, nums[0]]];
+  else if (nums.length > 1 && head && !tail) pairs = nums.map((n, i) => [texts[i], n]); // الاسم ثم المبلغ
+  else if (nums.length > 1 && !head && tail) pairs = nums.map((n, i) => [texts[i + 1], n]); // المبلغ ثم الاسم
+  if (!pairs || !pairs.every(([name, n]) => /\p{L}/u.test(name) && n > 0 && !NOT_DONOR.test(name))) return null;
+  return pairs.map(([name, amount]) => ({ name, amount }));
+}
 function parseDonors(text) {
   const ok = [], bad = [];
-  text.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).split(/\r?\n/).forEach(raw => {
-    const line = raw.replace(/\t/g, ' ').trim();
-    if (!line) return;
-    let name, amt;
-    let m = line.match(/^(.+?)[\s,;،:\-]+(\d+(?:\.\d+)?)$/);
-    if (m) { name = m[1]; amt = m[2]; }
-    else {
-      m = line.match(/^(\d+(?:\.\d+)?)[\s,;،:\-]+(.+)$/);
-      if (m) { amt = m[1]; name = m[2]; }
-    }
-    if (!name || !name.trim() || amt === undefined) { bad.push(line); return; }
-    ok.push({ name: name.trim(), amount: parseFloat(amt) });
+  text.split(/\r?\n/).forEach(raw => {
+    if (!raw.replace(HIDDEN, '').trim()) return;
+    const found = parseLine(raw);
+    if (found) ok.push(...found); else bad.push(raw.trim());
   });
   return { ok, bad };
 }
@@ -688,7 +710,7 @@ $('btnBulk').onclick = async () => {
   if (!ok.length) { msg.textContent = 'لم أجد أسطراً صالحة. اكتب في كل سطر: الاسم ثم المبلغ.'; return; }
   const total = ok.reduce((t, x) => t + x.amount, 0);
   const q = 'سيتم إضافة ' + ok.length + ' متبرع بمجموع ' + fmt(total) + ' إلى شهر ' + month() +
-    (bad.length ? ' (وسيُتخطى ' + bad.length + ' سطر غير مفهوم)' : '') + '. متابعة؟';
+    (bad.length ? ' (وسيبقى في المربع ' + bad.length + ' سطر غير مفهوم)' : '') + '. متابعة؟';
   if (!confirm(q)) return;
   try {
     const base = Date.now();
@@ -700,10 +722,10 @@ $('btnBulk').onclick = async () => {
       }));
       await b.commit();
     }
-    $('bulk').value = '';
+    $('bulk').value = bad.join('\n'); // تبقى الأسطر المرفوضة لتصحيحها
     toast('تمت إضافة ' + ok.length + ' متبرع ✓');
-    msg.className = 'ok';
-    msg.textContent = 'تمت إضافة ' + ok.length + ' متبرع.' + (bad.length ? ' تم تخطي: ' + bad.slice(0, 5).join(' | ') : '');
+    msg.className = bad.length ? 'err' : 'ok';
+    msg.textContent = 'تمت إضافة ' + ok.length + ' متبرع.' + (bad.length ? ' بقي في المربع ' + bad.length + ' سطر لم أفهمه: صحّحه ثم اضغط «إضافة القائمة».' : '');
   } catch (e) { msg.textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
 };
 
