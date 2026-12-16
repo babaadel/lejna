@@ -24,7 +24,8 @@ self.addEventListener('fetch', e => {
   const key = req.mode === 'navigate' ? './' : req;
   e.respondWith(caches.open(V).then(async c => {
     try {
-      const r = await (same ? fetch(req.url, { cache: 'no-cache' }) : fetch(req));
+      // لا نرسل ما بعد «؟» إلى الخادم: فيه القائمة المشارَكة من واتساب
+      const r = await (same ? fetch(u.origin + u.pathname, { cache: 'no-cache' }) : fetch(req));
       if (r.ok || r.type === 'opaque') c.put(key, r.clone()).catch(() => {});
       return r;
     } catch (_) {

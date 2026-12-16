@@ -344,6 +344,28 @@ const BF = [{ key: 'name', label: 'اسم المستفيد', req: true }, { key:
 const RF = [{ key: 'name', label: 'اسم المتبرع', req: true }, { key: 'monthly', label: 'المبلغ الشهري (0 للإيقاف)', num: true }, { key: 'balance', label: 'الرصيد المتبقي', num: true }];
 const MF = [{ key: 'drugName', label: 'اسم الدواء', req: true }, { key: 'qty', label: 'الكمية', num: true, pos: true }, { key: 'price', label: 'سعر الوحدة', num: true }];
 
+/* منع تكرار الأسماء: نقارن دون مسافات وتشكيل، مع توحيد أشكال الهمزة والتاء المربوطة */
+const nameKey = s => String(s || '').replace(/[\s\u0640\u064b-\u065f\u0670\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+  .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').toLowerCase();
+const sameName = (list, name) => list.find(x => nameKey(x.name) === nameKey(name));
+const monthDonors = async m => (await db.collection('donations').where('month', '==', m).get()).docs.map(d => d.data());
+
+/* المشاركة من واتساب: يصل النص في رابط فتح التطبيق، فنملأ به مربع اللصق الجماعي */
+let shared = new URLSearchParams(location.search).get('text') || '';
+if (shared) history.replaceState(null, '', location.pathname);
+function useShared() {
+  if (!shared) return;
+  if (!adminMode) { toast('ادخل كمشرف لإضافة القائمة التي شاركتها'); return; }
+  showTab('don');
+  const box = $('bulk').closest('details');
+  box.open = true;
+  $('bulk').value = [$('bulk').value, shared].filter(Boolean).join('\n');
+  shared = '';
+  $('bmsg').className = 'ok';
+  $('bmsg').textContent = 'وصلت القائمة. تأكد من الشهر ثم اضغط «إضافة القائمة».';
+  box.scrollIntoView();
+}
+
 async function edit(ref, d, fields) {
   const upd = {};
   for (const f of fields) {
@@ -359,6 +381,8 @@ async function edit(ref, d, fields) {
       upd[f.key] = t;
     }
   }
+  const list = fields === DF ? donors : fields === RF ? reserve : fields === BF ? bens : null;
+  if (list && nameKey(upd.name) !== nameKey(d.name) && sameName(list, upd.name)) { alert('هذا الاسم موجود من قبل.'); return; }
   try { await ref.update(upd); } catch (e) { alert('تعذّر الحفظ. تحقق من الاتصال.'); }
 }
 function actCell(...btns) { const d = el('div', undefined, 'acts edit-only'); btns.forEach(b => d.appendChild(b)); return d; }
@@ -422,6 +446,7 @@ async function start(user) {
     maybeAuto();
   }, () => {}));
   watchMonth();
+  useShared();
 }
 function watchMonth() {
   unM.forEach(f => f()); unM = []; donors = []; meds = []; pharms = []; runLoaded = false; runExists = false;
@@ -454,8 +479,10 @@ function render() {
   const P = pharms.reduce((t, x) => t + (Number(x.amount) || 0), 0);
 
   const T = $('dtb'); T.textContent = '';
+  const seen = {};
+  donors.forEach(d => { const k = nameKey(d.name); seen[k] = (seen[k] || 0) + 1; });
   donors.forEach(d => T.appendChild(tr(
-    td(d.name + (d.reserveId && adminMode ? ' (احتياطي)' : '')), td(fmt(d.amount), 'num'),
+    td(d.name + (d.reserveId && adminMode ? ' (احتياطي)' : '') + (adminMode && seen[nameKey(d.name)] > 1 ? ' ⚠ مكرر' : '')), td(fmt(d.amount), 'num'),
     d.reserveId ? td('') : td(actCell(btn('تعديل', () => edit(d.ref, d, DF)), btn('حذف', () => { if (confirm('حذف ' + d.name + '؟')) d.ref.delete(); })))
   )));
   if (!donors.length) T.appendChild(tr(td('لا يوجد متبرعون في هذا الشهر.')));
@@ -654,8 +681,10 @@ $('btnDon').onclick = async () => {
   const name = $('dn').value.trim(), amount = parseFloat($('da').value);
   $('derr').textContent = '';
   if (!name || isNaN(amount)) { $('derr').textContent = 'اكتب اسم المتبرع والمبلغ.'; return; }
-  if (!confirm('تأكيد الحفظ:\nالمتبرع: ' + name + '\nالمبلغ: ' + fmt(amount))) return;
   try {
+    const dup = sameName(await monthDonors(month()), name);
+    if (dup) { $('derr').textContent = 'الاسم مسجل في هذا الشهر: ' + dup.name + ' (' + fmt(dup.amount) + '). عدّل مبلغه، أو أضف لقباً إن كان شخصاً آخر.'; return; }
+    if (!confirm('تأكيد الحفظ:\nالمتبرع: ' + name + '\nالمبلغ: ' + fmt(amount))) return;
     await db.collection('donations').add({ month: month(), name, amount, createdAt: stamp() });
     $('dn').value = $('da').value = '';
     toast('تم حفظ المتبرع ✓');
@@ -705,27 +734,42 @@ function parseDonors(text) {
 
 $('btnBulk').onclick = async () => {
   const { ok, bad } = parseDonors($('bulk').value);
-  const msg = $('bmsg');
+  const msg = $('bmsg'), m = month();
   msg.className = 'err'; msg.textContent = '';
   if (!ok.length) { msg.textContent = 'لم أجد أسطراً صالحة. اكتب في كل سطر: الاسم ثم المبلغ.'; return; }
-  const total = ok.reduce((t, x) => t + x.amount, 0);
-  const q = 'سيتم إضافة ' + ok.length + ' متبرع بمجموع ' + fmt(total) + ' إلى شهر ' + month() +
-    (bad.length ? ' (وسيبقى في المربع ' + bad.length + ' سطر غير مفهوم)' : '') + '. متابعة؟';
-  if (!confirm(q)) return;
   try {
-    const base = Date.now();
-    for (let i = 0; i < ok.length; i += 400) {
-      const b = db.batch();
-      ok.slice(i, i + 400).forEach((x, k) => b.set(db.collection('donations').doc(), {
-        month: month(), name: x.name, amount: x.amount,
-        createdAt: firebase.firestore.Timestamp.fromMillis(base + i + k)
-      }));
-      await b.commit();
+    const known = new Map((await monthDonors(m)).map(x => [nameKey(x.name), Number(x.amount)]));
+    const fresh = [], differ = [];
+    let same = 0;
+    ok.forEach(x => {
+      const k = nameKey(x.name);
+      if (!known.has(k)) { known.set(k, x.amount); fresh.push(x); }
+      else if (known.get(k) === x.amount) same++;
+      else differ.push(x);
+    });
+    const left = [...differ.map(x => x.name + ' ' + x.amount), ...bad]; // تبقى في المربع
+    const notes = [];
+    if (same) notes.push('تُخطّي ' + same + ' مكرر');
+    if (differ.length) notes.push(differ.length + ' اسم مسجل بمبلغ مختلف بقي في المربع: عدّل مبلغه في الجدول، أو أضف لقباً إن كان شخصاً آخر');
+    if (bad.length) notes.push(bad.length + ' سطر غير مفهوم بقي في المربع');
+    if (fresh.length) {
+      const total = fresh.reduce((t, x) => t + x.amount, 0);
+      if (!confirm('سيتم إضافة ' + fresh.length + ' متبرع بمجموع ' + fmt(total) + ' إلى شهر ' + m +
+        (same + differ.length ? ' (ولن يُكرَّر ' + (same + differ.length) + ' اسم)' : '') + '. متابعة؟')) return;
+      const base = Date.now();
+      for (let i = 0; i < fresh.length; i += 400) {
+        const b = db.batch();
+        fresh.slice(i, i + 400).forEach((x, k) => b.set(db.collection('donations').doc(), {
+          month: m, name: x.name, amount: x.amount,
+          createdAt: firebase.firestore.Timestamp.fromMillis(base + i + k)
+        }));
+        await b.commit();
+      }
+      toast('تمت إضافة ' + fresh.length + ' متبرع ✓');
     }
-    $('bulk').value = bad.join('\n'); // تبقى الأسطر المرفوضة لتصحيحها
-    toast('تمت إضافة ' + ok.length + ' متبرع ✓');
-    msg.className = bad.length ? 'err' : 'ok';
-    msg.textContent = 'تمت إضافة ' + ok.length + ' متبرع.' + (bad.length ? ' بقي في المربع ' + bad.length + ' سطر لم أفهمه: صحّحه ثم اضغط «إضافة القائمة».' : '');
+    $('bulk').value = left.join('\n');
+    msg.className = left.length ? 'err' : 'ok';
+    msg.textContent = [fresh.length ? 'تمت إضافة ' + fresh.length + ' متبرع' : 'لا أسماء جديدة', ...notes].join('. ') + '.';
   } catch (e) { msg.textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
 };
 
@@ -758,10 +802,12 @@ function maybeAuto() {
 async function applyReserve(m, auto) {
   if (applying) return;
   applying = true;
-  let n = 0, total = 0;
+  let n = 0, total = 0, skipped = 0;
   try {
+    const entered = (await monthDonors(m)).map(x => nameKey(x.name));
     await db.runTransaction(async tx => {
-      n = 0; total = 0;
+      n = 0; total = 0; skipped = 0;
+      const have = new Set(entered);
       const snaps = await Promise.all(reserve.map(r => tx.get(r.ref)));
       const base = Date.now();
       snaps.forEach((sn, i) => {
@@ -770,6 +816,8 @@ async function applyReserve(m, auto) {
         const bal = Number(d.balance) || 0, mo = Number(d.monthly) || 0;
         const amt = Math.min(mo, bal);
         if (d.lastMonth === m || amt <= 0) return;
+        if (have.has(nameKey(d.name))) { skipped++; return; } // مسجل يدوياً: لا يتكرر ولا يُخصم
+        have.add(nameKey(d.name));
         tx.set(db.collection('donations').doc(), {
           month: m, name: d.name, amount: amt, reserveId: sn.id,
           createdAt: firebase.firestore.Timestamp.fromMillis(base + i)
@@ -779,7 +827,8 @@ async function applyReserve(m, auto) {
       });
       tx.set(db.collection('reserveRuns').doc(m), { month: m, count: n, at: stamp() });
     });
-    if (n) toast('أُضيف ' + n + ' متبرع من الاحتياطي (' + fmt(total) + ') ✓');
+    if (n) toast('أُضيف ' + n + ' متبرع من الاحتياطي (' + fmt(total) + ') ✓' + (skipped ? ' - ' + skipped + ' مسجل من قبل' : ''));
+    else if (skipped) toast(skipped + ' من الاحتياطي مسجل من قبل في هذا الشهر، فلم يُخصم منه.');
     else if (!auto) toast('لا يوجد ما يُطبَّق: الجميع مُطبَّق أو رصيده منتهٍ.');
   } catch (e) { toast('تعذّر تطبيق الاحتياطي. تحقق من الاتصال.'); }
   applying = false;
@@ -822,6 +871,7 @@ $('btnRes').onclick = async () => {
   const name = $('rn').value.trim(), amount = parseFloat($('ra').value), monthly = parseFloat($('rm').value);
   $('rerr').textContent = '';
   if (!name || isNaN(amount) || amount < 0 || isNaN(monthly) || monthly < 0) { $('rerr').textContent = 'اكتب الاسم والمبلغ المودَع والمبلغ الشهري.'; return; }
+  if (sameName(reserve, name)) { $('rerr').textContent = 'هذا الاسم موجود في الاحتياطي. استعمل «+ رصيد».'; return; }
   if (!confirm('تأكيد الحفظ:\nالمتبرع: ' + name + '\nالمودَع: ' + fmt(amount) + '\nالشهري: ' + fmt(monthly))) return;
   try {
     await db.collection('reserve').add({ name, balance: amount, deposited: amount, monthly, lastMonth: null, createdAt: stamp() });
@@ -860,6 +910,7 @@ $('btnAdd').onclick = async () => {
   const name = $('nm').value.trim();
   $('aerr').textContent = '';
   if (!name) { $('aerr').textContent = 'اكتب اسم المستفيد أولاً.'; return; }
+  if (sameName(bens, name)) { $('aerr').textContent = 'هذا المستفيد مسجل من قبل.'; return; }
   if (!confirm('تأكيد الحفظ:\nالمستفيد: ' + name)) return;
   try {
     await db.collection('beneficiaries').add({ name, notes: $('nt').value.trim(), active: true, createdAt: stamp() });
