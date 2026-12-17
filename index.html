@@ -183,6 +183,7 @@ tr{break-inside:avoid}
       <p class="err" id="bmsg"></p>
       <button id="btnBulk">إضافة القائمة</button>
     </details>
+    <button class="ghost danger edit-only" id="btnUndoBulk" style="width:100%" hidden></button>
     <button class="ghost danger edit-only" id="btnDelAll">حذف كل متبرعي هذا الشهر</button>
   </div>
   </div>
@@ -878,6 +879,41 @@ function parseDonors(text) {
   return { ok, bad };
 }
 
+/* التراجع عن اللصق الجماعي: لكل دفعة رقم يُحفظ مع كل متبرع فيها، وسجل الدفعات في هذا الجهاز */
+const BK = 'lejna:bulk';
+const bulkLog = () => { try { return JSON.parse(localStorage.getItem(BK)) || []; } catch (e) { return []; } };
+const bulkSet = a => { try { localStorage.setItem(BK, JSON.stringify(a.slice(-10))); } catch (e) {} };
+function showUndo() {
+  const l = bulkLog(), x = l[l.length - 1], b = $('btnUndoBulk');
+  b.hidden = !x;
+  if (x) b.textContent = 'تراجع عن آخر لصق (' + x.n + ' متبرع، ' + fmt(x.total) + ')';
+}
+$('btnUndoBulk').onclick = async () => {
+  const l = bulkLog(), x = l[l.length - 1];
+  if (!x) { showUndo(); return; }
+  try {
+    const docs = (allDon ? allDon.filter(d => d.batchId === x.id)
+      : (await db.collection('donations').where('batchId', '==', x.id).get()).docs.map(d => ({ ref: d.ref, ...d.data() })))
+      .sort((a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12));
+    if (!docs.length) { bulkSet(l.slice(0, -1)); showUndo(); toast('هؤلاء حُذفوا من قبل، فلا شيء للتراجع عنه'); return; }
+    const total = docs.reduce((t, d) => t + (Number(d.amount) || 0), 0);
+    if (!confirm('سيُحذف ' + docs.length + ' متبرع أُضيفوا في آخر لصق (شهر ' + x.m + ')، بمجموع ' + fmt(total) + '. متابعة؟')) return;
+    for (let i = 0; i < docs.length; i += 400) {
+      const b = db.batch();
+      docs.slice(i, i + 400).forEach(d => b.delete(d.ref));
+      save(b.commit());
+    }
+    // تعود الأسماء إلى المربع لتصحيحها أو إضافتها إلى شهر آخر
+    const back = docs.map(d => d.name + ' ' + d.amount).join('\n'), cur = $('bulk').value.trim();
+    $('bulk').value = back + (cur ? '\n' + cur : '');
+    bulkSet(l.slice(0, -1)); showUndo();
+    $('bmsg').className = 'ok';
+    $('bmsg').textContent = 'تم التراجع عن ' + docs.length + ' متبرع، وعادت أسماؤهم إلى المربع.';
+    toast('تم التراجع ✓');
+  } catch (e) { alert('تعذّر التراجع. تحقق من الاتصال.'); }
+};
+showUndo();
+
 $('btnBulk').onclick = async () => {
   const { ok, bad } = parseDonors($('bulk').value);
   const msg = $('bmsg'), m = month();
@@ -902,15 +938,16 @@ $('btnBulk').onclick = async () => {
       const total = fresh.reduce((t, x) => t + x.amount, 0);
       if (!confirm('سيتم إضافة ' + fresh.length + ' متبرع بمجموع ' + fmt(total) + ' إلى شهر ' + m +
         (same + differ.length ? ' (ولن يُكرَّر ' + (same + differ.length) + ' اسم)' : '') + '. متابعة؟')) return;
-      const base = Date.now();
+      const base = Date.now(), id = 'b' + base;
       for (let i = 0; i < fresh.length; i += 400) {
         const b = db.batch();
         fresh.slice(i, i + 400).forEach((x, k) => b.set(db.collection('donations').doc(), {
-          month: m, name: x.name, amount: x.amount,
+          month: m, name: x.name, amount: x.amount, batchId: id,
           createdAt: firebase.firestore.Timestamp.fromMillis(base + i + k)
         }));
         save(b.commit());
       }
+      bulkSet([...bulkLog(), { id, m, n: fresh.length, total }]); showUndo();
       toast('تمت إضافة ' + fresh.length + ' متبرع ✓');
     }
     $('bulk').value = left.join('\n');
