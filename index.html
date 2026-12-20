@@ -38,6 +38,12 @@ table{width:100%;border-collapse:collapse}
 th,td{padding:8px 4px;border-top:1px solid var(--line);text-align:start;font-size:.95rem}
 thead th{border-top:0;color:var(--mute);font-weight:500}
 tfoot th{font-weight:700}
+#dlist table{table-layout:fixed}
+#dlist th,#dlist td{font-size:.88rem;padding:7px 3px;overflow-wrap:anywhere}
+#dlist th:nth-child(3),#dlist td:nth-child(3){border-inline-start:1px solid var(--line);padding-inline-start:8px}
+td.pick{cursor:pointer}
+td.sel,td.selrow{background:rgba(14,107,92,.13)}
+td.selrow .acts{margin-top:6px}
 .num{direction:ltr;text-align:end}
 .tabs{display:flex;gap:6px;margin-bottom:12px}
 .tabs button{flex:1;min-width:0;white-space:nowrap;font-size:.85rem;padding:10px 2px;background:transparent;color:var(--main);border:1px solid var(--line)}
@@ -164,10 +170,12 @@ tr{break-inside:avoid}
     <button class="edit-only" id="btnPaste" style="width:100%;margin-bottom:10px">لصق لائحة واتساب</button>
     <details id="dlist">
       <summary id="dsum">لائحة المتبرعين</summary>
+      <small class="edit-only">اضغط على اسم متبرع لتعديله أو حذفه.</small>
       <div class="tw"><table>
-        <thead><tr><th>الاسم</th><th>المبلغ</th><th></th></tr></thead>
+        <colgroup><col style="width:32%"><col style="width:18%"><col style="width:32%"><col style="width:18%"></colgroup>
+        <thead><tr><th>الاسم</th><th>المبلغ</th><th>الاسم</th><th>المبلغ</th></tr></thead>
         <tbody id="dtb"></tbody>
-        <tfoot><tr><th>المجموع</th><th class="num" id="dtot"></th><th></th></tr></tfoot>
+        <tfoot><tr><th colspan="2">المجموع</th><th colspan="2" class="num" id="dtot"></th></tr></tfoot>
       </table></div>
     </details>
     <div class="edit-only">
@@ -366,7 +374,7 @@ const month = () => $('sm').value;
 let bens = [], donors = [], meds = [], pharms = [], reserve = [], runExists = false, runLoaded = false, applying = false, cur = null, unsub = [], unM = [];
 /* إغلاق الشهر: حالة كل شهر في reserveRuns/close_YYYY-MM (للمشرف وحده): true مغلق، false أُعيد فتحه،
    وغيابها يعني الوضع القديم: الشهر المنتهي يُحسب باقيه تلقائياً دون قفل */
-let mstate = {}, monthTouched = false;
+let mstate = {}, monthTouched = false, selDon = null;
 const calNow = () => new Date().toISOString().slice(0, 7);
 const nextMonth = m => { let [y, k] = m.split('-').map(Number); if (++k > 12) { k = 1; y++; } return y + '-' + String(k).padStart(2, '0'); };
 const activeMonth = () => { let c = calNow(); while (mstate[c] === true) c = nextMonth(c); return c; };
@@ -536,6 +544,7 @@ async function start(user) {
   useShared();
 }
 function watchMonth() {
+  selDon = null;
   unM.forEach(f => f()); unM = []; donors = []; meds = []; pharms = []; runLoaded = false; runExists = false;
   render();
   const m = month();
@@ -590,11 +599,32 @@ function render() {
   const T = $('dtb'); T.textContent = '';
   const seen = {};
   donors.forEach(d => { const k = nameKey(d.name); seen[k] = (seen[k] || 0) + 1; });
-  donors.forEach(d => T.appendChild(tr(
-    td(d.name + (d.reserveId && adminMode ? ' (احتياطي)' : '') + (adminMode && seen[nameKey(d.name)] > 1 ? ' ⚠ مكرر' : '')), td(fmt(d.amount), 'num'),
-    d.reserveId ? td('') : td(actCell(btn('تعديل', () => edit(d.ref, d, DF)), btn('حذف', () => { if (confirm('حذف ' + d.name + '؟')) save(d.ref.delete()); })))
-  )));
-  if (!donors.length) T.appendChild(tr(td('لا يوجد متبرعون في هذا الشهر.')));
+  // اللائحة في عمودين كما في التقرير: النصف الأول في الجهة اليمنى والبقية في اليسرى
+  const half = Math.ceil(donors.length / 2);
+  const lab = d => d.name + (d.reserveId && adminMode ? ' (احتياطي)' : '') + (adminMode && seen[nameKey(d.name)] > 1 ? ' ⚠ مكرر' : '');
+  const pair = d => {
+    if (!d) return [td(''), td('')];
+    const a = td(lab(d)), b = td(fmt(d.amount), 'num');
+    if (adminMode && !d.reserveId) { // الضغط على المتبرع يُظهر زرّي التعديل والحذف تحت صفه
+      const on = () => { if (isClosed(month())) { lockedWarn(); return; } selDon = selDon === d.ref.path ? null : d.ref.path; render(); };
+      [a, b].forEach(x => { x.classList.add('pick'); x.onclick = on; });
+      if (selDon === d.ref.path) { a.classList.add('sel'); b.classList.add('sel'); }
+    }
+    return [a, b];
+  };
+  for (let i = 0; i < half; i++) {
+    const r = donors[i], l = donors[half + i];
+    T.appendChild(tr(...pair(r), ...pair(l)));
+    const sd = selDon && [r, l].find(d => d && d.ref.path === selDon);
+    if (sd) {
+      const c = el('td', undefined, 'selrow'); c.colSpan = 4;
+      c.append(el('b', sd.name + ' · ' + fmt(sd.amount)), actCell(
+        btn('تعديل', () => edit(sd.ref, sd, DF)),
+        btn('حذف', () => { if (confirm('حذف ' + sd.name + '؟')) { selDon = null; save(sd.ref.delete()); } })));
+      T.appendChild(tr(c));
+    }
+  }
+  if (!donors.length) { const c = td('لا يوجد متبرعون في هذا الشهر.'); c.colSpan = 4; T.appendChild(tr(c)); }
   $('dtot').textContent = fmt(D);
   $('dsum').textContent = 'لائحة المتبرعين (' + donors.length + ') · المجموع: ' + fmt(D);
 
