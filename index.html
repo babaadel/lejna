@@ -192,6 +192,7 @@ tr{break-inside:avoid}
   <div class="box">
     <h2>المبلغ الاحتياطي</h2>
     <div class="srow"><span>أرصدة المتبرعين بالاحتياطي</span><b id="rtot" class="num"></b></div>
+    <div class="srow" id="rgenrow" hidden><span>مبالغ مودَعة بدون اسم</span><b id="rgen" class="num"></b></div>
     <div class="srow"><span>باقي الأشهر السابقة</span><b id="rsur" class="num"></b></div>
     <div class="srow"><span><b>مجموع الاحتياطي</b></span><b id="rall" class="num"></b></div>
     <p id="rcur"></p>
@@ -221,6 +222,14 @@ tr{break-inside:avoid}
       <input id="rm" type="number" inputmode="decimal" dir="ltr" value="2000">
       <p class="err" id="rerr"></p>
       <button id="btnRes">إضافة إلى الاحتياطي</button>
+      <h3>مبلغ مودَع بدون اسم</h3>
+      <p>للمبلغ الذي لا يخصّ متبرعاً معيناً: يدخل في مجموع الاحتياطي ولا يُخصم منه شيء كل شهر.</p>
+      <label for="gn">وصف (اختياري)</label>
+      <input id="gn" placeholder="مثال: من محسن">
+      <label for="ga">المبلغ</label>
+      <input id="ga" type="number" inputmode="decimal" dir="ltr">
+      <p class="err" id="gerr"></p>
+      <button id="btnGen">إضافة مبلغ بدون اسم</button>
     </div>
   </div>
   </div>
@@ -364,6 +373,7 @@ const DF = [{ key: 'name', label: 'اسم المتبرع', req: true }, { key: '
 const PF = [{ key: 'name', label: 'اسم الصيدلية', req: true }, { key: 'amount', label: 'المبلغ المدفوع', num: true }];
 const BF = [{ key: 'name', label: 'اسم المستفيد', req: true }, { key: 'notes', label: 'ملاحظات' }];
 const RF = [{ key: 'name', label: 'اسم المتبرع', req: true }, { key: 'monthly', label: 'المبلغ الشهري (0 للإيقاف)', num: true }, { key: 'balance', label: 'الرصيد المتبقي', num: true }];
+const GF = [{ key: 'note', label: 'وصف (اختياري)' }, { key: 'balance', label: 'المبلغ', num: true }];
 const MF = [{ key: 'drugName', label: 'اسم الدواء', req: true }, { key: 'qty', label: 'الكمية', num: true, pos: true }, { key: 'price', label: 'سعر الوحدة', num: true }];
 
 /* منع تكرار الأسماء: نقارن دون مسافات وتشكيل، مع توحيد أشكال الهمزة والتاء المربوطة */
@@ -406,7 +416,7 @@ async function edit(ref, d, fields) {
       upd[f.key] = t;
     }
   }
-  const list = fields === DF ? donors : fields === RF ? reserve : fields === BF ? bens : null;
+  const list = fields === DF ? donors : fields === RF ? reserve.filter(r => !r.general) : fields === BF ? bens : null;
   if (list && nameKey(upd.name) !== nameKey(d.name) && sameName(list, upd.name)) { alert('هذا الاسم موجود من قبل.'); return; }
   save(ref.update(upd));
 }
@@ -482,7 +492,7 @@ async function start(user) {
     render();
   }, () => { $('blist').textContent = 'تعذّر تحميل المستفيدين.'; }));
   if (admin) unsub.push(db.collection('reserve').orderBy('name').onSnapshot(s => {
-    reserve = s.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() })).sort(byName);
+    reserve = s.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() })).sort((a, b) => (!!a.general - !!b.general) || byName(a, b)); // المبالغ بدون اسم في الآخر
     render();
     maybeAuto();
   }, () => {}));
@@ -527,8 +537,11 @@ $('sm').onchange = watchMonth;
 /* ما بقي من كل شهر منتهٍ (التبرعات ناقص الصيدليات) يُضاف إلى الاحتياطي، والعجز يُخصم منه.
    يُحسب من السجلات مباشرة، فلا يُضاف مرتين ويتبع أي تعديل لاحق. */
 let allDon = null, allPh = null, donSynced = false;
-function renderSurplus(balances) {
-  $('rtot').textContent = fmt(balances);
+function renderSurplus(named, general = 0) {
+  const balances = named + general;
+  $('rtot').textContent = fmt(named);
+  $('rgen').textContent = fmt(general);
+  $('rgenrow').hidden = !reserve.some(r => r.general);
   const T = $('rmon'); T.textContent = '';
   if (!allDon || !allPh) { $('rsur').textContent = $('rall').textContent = '…'; $('rcur').textContent = ''; return; }
   const net = {};
@@ -570,15 +583,16 @@ function render() {
 
   const RT = $('rtb'); RT.textContent = '';
   reserve.forEach(r => RT.appendChild(tr(
-    td(r.name), td(fmt(r.balance), 'num'), td(fmt(r.monthly), 'num'),
+    td(r.general ? 'مبلغ بدون اسم' + (r.note ? ' — ' + r.note : '') : r.name), td(fmt(r.balance), 'num'), td(r.general ? '—' : fmt(r.monthly), 'num'),
     td(actCell(
       btn('+ رصيد', () => addBalance(r)),
-      btn('تعديل', () => edit(r.ref, r, RF)),
+      btn('تعديل', () => edit(r.ref, r, r.general ? GF : RF)),
       btn('حذف', () => { if (confirm('حذف ' + r.name + ' من الاحتياطي؟')) save(r.ref.delete()); })
     ))
   )));
   if (!reserve.length) RT.appendChild(tr(td('لا يوجد متبرعون في الاحتياطي بعد.')));
-  renderSurplus(reserve.reduce((t, x) => t + (Number(x.balance) || 0), 0));
+  const bal = list => list.reduce((t, x) => t + (Number(x.balance) || 0), 0);
+  renderSurplus(bal(reserve.filter(r => !r.general)), bal(reserve.filter(r => r.general)));
   const nres = donors.filter(d => d.reserveId).length;
   $('rstat').textContent = nres ? 'طُبّق الاحتياطي على هذا الشهر (' + nres + ' متبرع).' : 'لم يُطبَّق الاحتياطي على هذا الشهر بعد.';
 
@@ -1093,13 +1107,25 @@ $('btnRes').onclick = async () => {
   const name = $('rn').value.trim(), amount = parseFloat($('ra').value), monthly = parseFloat($('rm').value);
   $('rerr').textContent = '';
   if (!name || isNaN(amount) || amount < 0 || isNaN(monthly) || monthly < 0) { $('rerr').textContent = 'اكتب الاسم والمبلغ المودَع والمبلغ الشهري.'; return; }
-  if (sameName(reserve, name)) { $('rerr').textContent = 'هذا الاسم موجود في الاحتياطي. استعمل «+ رصيد».'; return; }
+  if (sameName(reserve.filter(r => !r.general), name)) { $('rerr').textContent = 'هذا الاسم موجود في الاحتياطي. استعمل «+ رصيد».'; return; }
   if (!confirm('تأكيد الحفظ:\nالمتبرع: ' + name + '\nالمودَع: ' + fmt(amount) + '\nالشهري: ' + fmt(monthly))) return;
   try {
     save(db.collection('reserve').add({ name, balance: amount, deposited: amount, monthly, lastMonth: null, createdAt: stamp() }));
     $('rn').value = $('ra').value = '';
     toast('تمت الإضافة إلى الاحتياطي ✓');
   } catch (e) { $('rerr').textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
+};
+
+$('btnGen').onclick = () => {
+  const note = $('gn').value.trim(), amount = parseFloat($('ga').value);
+  $('gerr').textContent = '';
+  if (isNaN(amount) || amount <= 0) { $('gerr').textContent = 'اكتب المبلغ المودَع.'; return; }
+  if (!confirm('تأكيد الحفظ:\nمبلغ بدون اسم' + (note ? ' (' + note + ')' : '') + '\nالمبلغ: ' + fmt(amount))) return;
+  try {
+    save(db.collection('reserve').add({ name: 'مبلغ بدون اسم', note, general: true, balance: amount, deposited: amount, monthly: 0, lastMonth: null, createdAt: stamp() }));
+    $('gn').value = $('ga').value = '';
+    toast('تمت إضافة المبلغ إلى الاحتياطي ✓');
+  } catch (e) { $('gerr').textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
 };
 
 $('btnResApply').onclick = async () => {
