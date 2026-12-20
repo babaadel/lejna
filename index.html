@@ -58,6 +58,7 @@ a{color:var(--main);font-weight:700}
 .page{display:block;width:100%;aspect-ratio:1000/1414;margin:0 0 12px;background:#fff;font-weight:700}
 @page{size:A4 portrait;margin:8mm}
 body.viewer .edit-only,body.viewer .admin-only{display:none!important}
+body.mclosed #pane-don .edit-only,body.mclosed #pane-acc .edit-only,body.mclosed .lockm{display:none!important}
 [hidden]{display:none!important}
 @media print{
 :root{--bg:#fff;--card:#fff;--ink:#000;--mute:#333;--line:#999;--main:#000;--bad:#000}
@@ -99,6 +100,7 @@ tr{break-inside:avoid}
   <div class="box">
     <label for="sm">الشهر</label>
     <input id="sm" type="month" dir="ltr">
+    <p class="bad admin-only" id="mlock" hidden>🔒 هذا الشهر مغلق: للاطلاع فقط. يمكن إعادة فتحه من تبويب «الحساب».</p>
   </div>
 
   <nav class="tabs" role="tablist">
@@ -210,7 +212,7 @@ tr{break-inside:avoid}
     </table></div>
     <p class="sum" id="rstat"></p>
     <div class="edit-only">
-      <div class="acts">
+      <div class="acts lockm">
         <button id="btnResApply">تطبيق على هذا الشهر</button>
         <button class="ghost danger" id="btnResUndo">تراجع عن تطبيق هذا الشهر</button>
       </div>
@@ -257,6 +259,12 @@ tr{break-inside:avoid}
     <div class="srow"><span>المدفوع للصيدليات</span><b id="s2"></b></div>
     <div class="srow"><span>الباقي</span><b id="s3"></b></div>
     <small id="s4" class="bad"></small>
+  </div>
+  <div class="box admin-only">
+    <h2>إغلاق الشهر</h2>
+    <p id="cstate"></p>
+    <button id="btnClose">إتمام العملية وإغلاق الشهر</button>
+    <button class="ghost" id="btnReopen" hidden>إعادة فتح الشهر للتعديل</button>
   </div>
   <button id="btnReport">طباعة التقرير (PDF)</button>
   </div>
@@ -356,6 +364,15 @@ const lineTotal = m => (Number(m.qty) || 0) * (Number(m.price) || 0);
 const sumMeds = a => a.reduce((t, x) => t + lineTotal(x), 0);
 const month = () => $('sm').value;
 let bens = [], donors = [], meds = [], pharms = [], reserve = [], runExists = false, runLoaded = false, applying = false, cur = null, unsub = [], unM = [];
+/* إغلاق الشهر: حالة كل شهر في reserveRuns/close_YYYY-MM (للمشرف وحده): true مغلق، false أُعيد فتحه،
+   وغيابها يعني الوضع القديم: الشهر المنتهي يُحسب باقيه تلقائياً دون قفل */
+let mstate = {}, monthTouched = false;
+const calNow = () => new Date().toISOString().slice(0, 7);
+const nextMonth = m => { let [y, k] = m.split('-').map(Number); if (++k > 12) { k = 1; y++; } return y + '-' + String(k).padStart(2, '0'); };
+const activeMonth = () => { let c = calNow(); while (mstate[c] === true) c = nextMonth(c); return c; };
+const isClosed = m => mstate[m] === true;
+const counted = m => mstate[m] === undefined ? m < calNow() : mstate[m];
+const lockedWarn = () => { toast('هذا الشهر مغلق. أعد فتحه من تبويب «الحساب» للتعديل.'); };
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -402,6 +419,7 @@ function useShared() {
 }
 
 async function edit(ref, d, fields) {
+  if ((fields === DF || fields === PF) && isClosed(d.month)) { lockedWarn(); return; }
   const upd = {};
   for (const f of fields) {
     const v = prompt(f.label, d[f.key] ?? '');
@@ -466,6 +484,7 @@ function stop() {
   bens = []; donors = []; meds = []; pharms = []; reserve = [];
   allDon = allPh = null;
   donSynced = false;
+  mstate = {}; monthTouched = false;
 }
 async function start(user) {
   let admin = false;
@@ -505,7 +524,13 @@ async function start(user) {
     }, () => {}));
     unsub.push(db.collection('pharmacies').onSnapshot(s => { allPh = s.docs.map(d => d.data()); render(); }, () => {}));
     unsub.push(db.collection('medications').onSnapshot(() => {}, () => {}));
-    unsub.push(db.collection('reserveRuns').onSnapshot(() => {}, () => {}));
+    unsub.push(db.collection('reserveRuns').onSnapshot(s => {
+      mstate = {};
+      s.docs.forEach(d => { if (d.id.startsWith('close_')) mstate[d.id.slice(6)] = d.data().closed === true; });
+      const a = activeMonth(); // ما لم يختر المشرف شهراً بنفسه نفتح أول شهر غير مغلق
+      if (!monthTouched && $('sm').value !== a) { $('sm').value = a; watchMonth(); }
+      render();
+    }, () => {}));
   }
   watchMonth();
   useShared();
@@ -532,7 +557,7 @@ function watchMonth() {
     runExists = sn.exists; runLoaded = true; maybeAuto();
   }, () => {}));
 }
-$('sm').onchange = watchMonth;
+$('sm').onchange = () => { monthTouched = true; watchMonth(); };
 
 /* ما بقي من كل شهر منتهٍ (التبرعات ناقص الصيدليات) يُضاف إلى الاحتياطي، والعجز يُخصم منه.
    يُحسب من السجلات مباشرة، فلا يُضاف مرتين ويتبع أي تعديل لاحق. */
@@ -547,13 +572,13 @@ function renderSurplus(named, general = 0) {
   const net = {};
   allDon.forEach(x => { net[x.month] = (net[x.month] || 0) + (Number(x.amount) || 0); });
   allPh.forEach(x => { net[x.month] = (net[x.month] || 0) - (Number(x.amount) || 0); });
-  const now = new Date().toISOString().slice(0, 7);
-  const past = Object.keys(net).filter(m => m < now).sort().reverse();
+  const act = activeMonth();
+  const past = Object.keys(net).filter(counted).sort().reverse();
   const sum = past.reduce((t, m) => t + net[m], 0);
   $('rsur').textContent = fmt(sum);
   $('rall').textContent = fmt(balances + sum);
-  $('rcur').textContent = 'باقي الشهر الحالي: ' + fmt(net[now] || 0) + ' (يُضاف بعد انتهاء الشهر).';
-  past.forEach(m => T.appendChild(tr(td((MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m) + ' ' + m.slice(0, 4)), td(fmt(net[m]), 'num'))));
+  $('rcur').textContent = 'باقي شهر ' + act + ' المفتوح: ' + fmt(net[act] || 0) + ' (يُضاف عند إغلاق الشهر أو بعد انتهائه).';
+  past.forEach(m => T.appendChild(tr(td((isClosed(m) ? '🔒 ' : '') + (MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m) + ' ' + m.slice(0, 4)), td(fmt(net[m]), 'num'))));
   if (!past.length) T.appendChild(tr(td('لا توجد أشهر سابقة مسجلة.')));
 }
 
@@ -593,6 +618,14 @@ function render() {
   if (!reserve.length) RT.appendChild(tr(td('لا يوجد متبرعون في الاحتياطي بعد.')));
   const bal = list => list.reduce((t, x) => t + (Number(x.balance) || 0), 0);
   renderSurplus(bal(reserve.filter(r => !r.general)), bal(reserve.filter(r => r.general)));
+  const closedNow = isClosed(month()), rest = D - P;
+  document.body.classList.toggle('mclosed', closedNow);
+  $('mlock').hidden = !closedNow;
+  $('btnClose').hidden = closedNow; $('btnReopen').hidden = !closedNow;
+  const rem = (rest >= 0 ? 'الباقي ' : 'العجز ') + fmt(Math.abs(rest));
+  $('cstate').textContent = closedNow
+    ? '🔒 هذا الشهر مغلق. ' + rem + (rest >= 0 ? ' أُضيف إلى الاحتياطي.' : ' خُصم من الاحتياطي.') + ' لا تعديل فيه إلا بعد إعادة فتحه.'
+    : rem + (rest >= 0 ? ' يُضاف إلى الاحتياطي' : ' يُخصم من الاحتياطي') + ' عند الإغلاق، ثم ينتقل التطبيق إلى الشهر التالي. يبقى هذا الشهر متاحاً للاطلاع من اختيار الشهر.';
   const nres = donors.filter(d => d.reserveId).length;
   $('rstat').textContent = nres ? 'طُبّق الاحتياطي على هذا الشهر (' + nres + ' متبرع).' : 'لم يُطبَّق الاحتياطي على هذا الشهر بعد.';
 
@@ -839,6 +872,7 @@ $('btnPrint').onclick = () => window.print();
 
 /* الإضافة */
 $('btnDon').onclick = async () => {
+  if (isClosed(month())) { lockedWarn(); return; }
   const name = $('dn').value.trim(), amount = parseFloat($('da').value);
   $('derr').textContent = '';
   if (!name || isNaN(amount)) { $('derr').textContent = 'اكتب اسم المتبرع والمبلغ.'; return; }
@@ -905,6 +939,7 @@ function showUndo() {
 $('btnUndoBulk').onclick = async () => {
   const l = bulkLog(), x = l[l.length - 1];
   if (!x) { showUndo(); return; }
+  if (isClosed(x.m)) { lockedWarn(); return; }
   try {
     const docs = (allDon ? allDon.filter(d => d.batchId === x.id)
       : (await db.collection('donations').where('batchId', '==', x.id).get()).docs.map(d => ({ ref: d.ref, ...d.data() })))
@@ -929,6 +964,7 @@ $('btnUndoBulk').onclick = async () => {
 showUndo();
 
 $('btnBulk').onclick = async () => {
+  if (isClosed(month())) { lockedWarn(); return; }
   const { ok, bad } = parseDonors($('bulk').value);
   const msg = $('bmsg'), m = month();
   msg.className = 'err'; msg.textContent = '';
@@ -988,6 +1024,7 @@ $('btnPaste').onclick = async () => {
 };
 
 $('btnDelAll').onclick = async () => {
+  if (isClosed(month())) { lockedWarn(); return; }
   if (!donors.length) { alert('لا يوجد متبرعون في هذا الشهر.'); return; }
   const list = donors.slice(), n = list.length;
   if (!confirm('سيتم حذف ' + n + ' متبرع من شهر ' + month() + ' نهائياً. هل أنت متأكد؟')) return;
@@ -1010,7 +1047,7 @@ function maybeAuto() {
   // التطبيق التلقائي مع الإنترنت فقط، حتى لا يعمل على بيانات قديمة. دون إنترنت يُطبَّق بالزر
   if (!navigator.onLine || !donSynced) return;
   if (!adminMode || applying || !runLoaded || runExists) return;
-  if (month() !== new Date().toISOString().slice(0, 7)) return;
+  if (month() !== activeMonth() || isClosed(month())) return;
   if (!reserve.some(r => (Number(r.balance) || 0) > 0 && (Number(r.monthly) || 0) > 0)) return;
   applyReserve(month(), true);
 }
@@ -1129,11 +1166,13 @@ $('btnGen').onclick = () => {
 };
 
 $('btnResApply').onclick = async () => {
+  if (isClosed(month())) { lockedWarn(); return; }
   if (!confirm('سيُضاف إلى قائمة متبرعي شهر ' + month() + ' كل من في الاحتياطي ولم يُطبَّق عليه هذا الشهر، ويُخصم من رصيده. متابعة؟')) return;
   await applyReserve(month(), false);
 };
 
 $('btnResUndo').onclick = async () => {
+  if (isClosed(month())) { lockedWarn(); return; }
   if (!confirm('سيُحذف من شهر ' + month() + ' كل ما أُضيف من الاحتياطي وتعود مبالغه إلى أرصدة أصحابها. متابعة؟')) return;
   try {
     const n = await undoReserve(month());
@@ -1141,7 +1180,31 @@ $('btnResUndo').onclick = async () => {
   } catch (e) { alert('تعذّر التراجع. تحقق من الاتصال.'); }
 };
 
+$('btnClose').onclick = () => {
+  const m = month();
+  if (!m || isClosed(m)) return;
+  const D = donors.reduce((t, x) => t + (Number(x.amount) || 0), 0), P = pharms.reduce((t, x) => t + (Number(x.amount) || 0), 0), R = D - P;
+  if (!confirm('إتمام العملية وإغلاق شهر ' + m + '؟\nمجموع التبرعات: ' + fmt(D) + '\nالمدفوع للصيدليات: ' + fmt(P) + '\n' +
+    (R >= 0 ? 'الباقي الذي يُضاف إلى الاحتياطي: ' : 'العجز الذي يُخصم من الاحتياطي: ') + fmt(Math.abs(R)) +
+    '\n\nلن يمكن تعديل الشهر بعد الإغلاق إلا بإعادة فتحه، ويبقى متاحاً للاطلاع.')) return;
+  save(db.collection('reserveRuns').doc('close_' + m).set({ kind: 'close', month: m, closed: true, remainder: R, at: stamp() }));
+  mstate[m] = true;
+  const next = nextMonth(m);
+  monthTouched = true; $('sm').value = next; watchMonth();
+  toast('أُغلق شهر ' + m + '، وانتقلنا إلى ' + next + ' ✓');
+};
+
+$('btnReopen').onclick = () => {
+  const m = month();
+  if (!isClosed(m)) return;
+  if (!confirm('إعادة فتح شهر ' + m + ' للتعديل؟ سيُسحب باقيه من الاحتياطي إلى أن تغلقه من جديد.')) return;
+  save(db.collection('reserveRuns').doc('close_' + m).set({ kind: 'close', month: m, closed: false, at: stamp() }));
+  mstate[m] = false; render();
+  toast('أُعيد فتح الشهر');
+};
+
 $('btnPh').onclick = async () => {
+  if (isClosed(month())) { lockedWarn(); return; }
   const name = $('pn').value.trim(), amount = parseFloat($('pa').value);
   $('perr').textContent = '';
   if (!name || isNaN(amount)) { $('perr').textContent = 'اكتب اسم الصيدلية والمبلغ.'; return; }
