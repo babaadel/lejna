@@ -340,9 +340,9 @@ tr{break-inside:avoid}
     <div class="edit-only">
     <label for="mn">اسم الدواء</label>
     <input id="mn">
-    <label for="mq">الكمية</label>
+    <label for="mq">الكمية (اختياري)</label>
     <input id="mq" type="number" inputmode="numeric" dir="ltr">
-    <label for="mp">سعر الوحدة</label>
+    <label for="mp">سعر الوحدة (اختياري)</label>
     <input id="mp" type="number" inputmode="decimal" dir="ltr">
     <p class="err" id="merr"></p>
     <button id="btnMed">إضافة دواء</button>
@@ -379,7 +379,9 @@ function toast(t) {
 $('logo').src = document.querySelector('link[rel=apple-touch-icon]').href;
 const fmt = n => Number(n || 0).toLocaleString('en');
 const stamp = () => firebase.firestore.FieldValue.serverTimestamp();
-const lineTotal = m => (Number(m.qty) || 0) * (Number(m.price) || 0);
+/* الكمية والسعر اختياريان: الكمية الفارغة تُحسب 1 إن وُجد السعر، والسعر الفارغ يعني لا مبلغ */
+const has = v => v !== null && v !== undefined && v !== '';
+const lineTotal = m => (has(m.qty) ? Number(m.qty) || 0 : 1) * (has(m.price) ? Number(m.price) || 0 : 0);
 const sumMeds = a => a.reduce((t, x) => t + lineTotal(x), 0);
 /* حالة الدواء للمتابعة فقط: لا تدخل في أي حساب */
 const MSTAT = { pending: { i: '⏳', t: 'لم يُشترَ' }, bought: { i: '✅', t: 'اشتُري' }, missing: { i: '❌', t: 'لم يوجد' } };
@@ -415,7 +417,7 @@ const PF = [{ key: 'name', label: 'اسم الصيدلية', req: true }, { key:
 const BF = [{ key: 'name', label: 'اسم المستفيد', req: true }, { key: 'notes', label: 'ملاحظات' }];
 const RF = [{ key: 'name', label: 'اسم المتبرع', req: true }, { key: 'monthly', label: 'المبلغ الشهري (0 للإيقاف)', num: true }, { key: 'balance', label: 'الرصيد المتبقي', num: true }];
 const GF = [{ key: 'note', label: 'وصف (اختياري)' }, { key: 'balance', label: 'المبلغ', num: true }];
-const MF = [{ key: 'drugName', label: 'اسم الدواء', req: true }, { key: 'qty', label: 'الكمية', num: true, pos: true }, { key: 'price', label: 'سعر الوحدة', num: true }];
+const MF = [{ key: 'drugName', label: 'اسم الدواء', req: true }, { key: 'qty', label: 'الكمية (اختياري، اتركها فارغة إن لم تُعرف)', num: true, pos: true, opt: true }, { key: 'price', label: 'سعر الوحدة (اختياري)', num: true, opt: true }];
 
 /* منع تكرار الأسماء: نقارن دون مسافات وتشكيل، مع توحيد أشكال الهمزة والتاء المربوطة */
 const nameKey = s => String(s || '').replace(/[\s\u0640\u064b-\u065f\u0670\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
@@ -449,6 +451,7 @@ async function edit(ref, d, fields) {
     const v = prompt(f.label, d[f.key] ?? '');
     if (v === null) return;
     const t = v.trim();
+    if (f.num && f.opt && !t) { upd[f.key] = null; continue; }
     if (f.num) {
       const n = parseFloat(t);
       if (isNaN(n) || (f.pos && n <= 0)) { alert('قيمة غير صالحة.'); return; }
@@ -689,7 +692,7 @@ function render() {
     const info = el('div');
     const mc = medCounts(mine);
     const mcTxt = ['bought', 'missing', 'pending'].filter(k => mc[k]).map(k => MSTAT[k].i + mc[k]).join(' ');
-    info.append(el('b', b.name), el('small', [b.notes, mine.length ? mine.length + ' دواء - ' + fmt(sumMeds(mine)) + ' - ' + mcTxt : 'لا أدوية هذا الشهر'].filter(Boolean).join(' - ')));
+    info.append(el('b', b.name), el('small', [b.notes, mine.length ? mine.length + ' دواء' + (sumMeds(mine) > 0 ? ' - ' + fmt(sumMeds(mine)) : '') + ' - ' + mcTxt : 'لا أدوية هذا الشهر'].filter(Boolean).join(' - ')));
     const acts = el('div', undefined, 'acts');
     acts.append(btn('فتح', () => openDetail(b.id), 'sm'), btn('تعديل', () => edit(b.ref, b, BF), 'ghost sm edit-only'),
       btn('حذف', () => { if (confirm('حذف ' + b.name + '؟')) save(b.ref.delete()); }, 'ghost sm edit-only'));
@@ -723,7 +726,7 @@ function renderDetail() {
     sb.setAttribute('aria-label', 'حالة الدواء: ' + MSTAT[st].t + '. اضغط لتغييرها');
     const nm = el('div', undefined, 'mname'); nm.append(sb, el('span', m.drugName));
     const row = tr(
-      td(nm), td(String(m.qty), 'num'), td(fmt(m.price), 'num'), td(fmt(lineTotal(m)), 'num'),
+      td(nm), td(has(m.qty) ? String(m.qty) : '—', 'num'), td(has(m.price) ? fmt(m.price) : '—', 'num'), td(has(m.price) ? fmt(lineTotal(m)) : '—', 'num'),
       td(actCell(btn('تعديل', () => edit(m.ref, m, MF)), btn('حذف', () => { if (confirm('حذف ' + m.drugName + '؟')) save(m.ref.delete()); })))
     );
     row.className = 'm-' + st;
@@ -1290,10 +1293,12 @@ $('btnAdd').onclick = async () => {
 };
 
 $('btnMed').onclick = async () => {
-  const drugName = $('mn').value.trim(), qty = parseFloat($('mq').value), price = parseFloat($('mp').value);
+  const drugName = $('mn').value.trim(), qt = parseFloat($('mq').value), pr = parseFloat($('mp').value);
+  const qty = isNaN(qt) ? null : qt, price = isNaN(pr) ? null : pr;
   $('merr').textContent = '';
-  if (!drugName || !(qty > 0) || isNaN(price)) { $('merr').textContent = 'اكتب اسم الدواء والكمية والسعر.'; return; }
-  if (!confirm('تأكيد الحفظ:\nالدواء: ' + drugName + '\nالكمية: ' + qty + '\nسعر الوحدة: ' + fmt(price))) return;
+  if (!drugName) { $('merr').textContent = 'اكتب اسم الدواء.'; return; }
+  if (qty !== null && !(qty > 0)) { $('merr').textContent = 'الكمية يجب أن تكون أكبر من صفر، أو اتركها فارغة.'; return; }
+  if (!confirm('تأكيد الحفظ:\nالدواء: ' + drugName + '\nالكمية: ' + (qty === null ? '—' : qty) + '\nسعر الوحدة: ' + (price === null ? '—' : fmt(price)))) return;
   try {
     save(db.collection('medications').add({ beneficiaryId: cur, month: month(), drugName, qty, price, createdAt: stamp() }));
     $('mn').value = $('mq').value = $('mp').value = '';
