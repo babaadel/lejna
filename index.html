@@ -297,7 +297,10 @@ tr{break-inside:avoid}
     <label for="bq">البحث بالاسم</label>
     <input id="bq" type="search" placeholder="اكتب جزءاً من اسم المستفيد" autocomplete="off">
     <p class="mhint" id="bcount" style="margin:8px 0 0"></p>
-    <button class="ghost sm" id="btnBAll" style="margin-top:8px">عرض الكل</button>
+    <div class="acts" style="margin-top:8px">
+      <button class="ghost sm" id="btnBAll">عرض الكل</button>
+      <button class="ghost sm" id="btnMedRep">تقرير المستفيدين وأدويتهم (PDF)</button>
+    </div>
   </div>
   <div id="blist"></div>
   <div class="box edit-only">
@@ -318,6 +321,7 @@ tr{break-inside:avoid}
     <button id="btnPrint">طباعة / حفظ PDF</button>
   </div>
   <div class="box noprint">
+    <p class="sum" id="rkind" hidden>تقرير المستفيدين وأدويتهم<br><small class="bad">فيه أسماء المرضى: شاركه مع أعضاء اللجنة فقط.</small></p>
     <label for="rfrom">من شهر</label>
     <input id="rfrom" type="month" dir="ltr">
     <label for="rto">إلى شهر</label>
@@ -926,6 +930,85 @@ $('btnShare').onclick = async () => {
   try { await navigator.share({ files: [pdfFile] }); }
   catch (e) { if (e.name !== 'AbortError') toast('تعذّرت المشاركة. حاول مرة أخرى.'); }
 };
+/* تقرير المستفيدين وأدويتهم: صفحات A4 من جدول، للمشرف وحده (فيه أسماء المرضى) */
+let repMode = 'sheet';
+const MCOLS = [360, 120, 150, 170, 200]; // من اليمين: الدواء، الكمية، السعر، المجموع، الحالة
+const MBG = { bought: '#d9f2d0', missing: '#f8cbad', pending: '#ffffff' };
+function medPages(m, groups) {
+  const name = MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m;
+  const RH = 54, pages = [];
+  let page = null, y = 0;
+  const left = () => PH - 2 - y;
+  const addRow = (h, cells) => {
+    let col = 0, x = PW - 2;
+    cells.forEach(c => {
+      let w = 0;
+      for (let i = 0; i < (c.span || 1); i++) w += MCOLS[col++] * (PW - 4) / PW;
+      x -= w;
+      page.appendChild(svg('rect', { x, y, width: w, height: h, fill: c.bg, stroke: '#000', 'stroke-width': 1.5 }));
+      const t = svg('text', {
+        x: x + w / 2, y: y + h / 2, 'font-size': Math.min(h * 0.56, c.big ? 34 : 30), 'text-anchor': 'middle',
+        'dominant-baseline': 'central', fill: c.color || '#000', 'data-max': w - 12
+      }, c.text);
+      if (c.num) t.setAttribute('direction', 'ltr');
+      page.appendChild(t);
+    });
+    y += h;
+  };
+  const start = () => {
+    page = svg('svg', { class: 'page', viewBox: '0 0 ' + PW + ' ' + PH, direction: 'rtl' });
+    pages.push(page); y = 2;
+    addRow(80, [cell('أدوية المستفيدين لشهر ' + name + ' ' + m.slice(0, 4), '#4ea72e', { span: 5, big: true })]);
+    addRow(RH, ['الدواء', 'الكمية', 'السعر', 'المجموع', 'الحالة'].map(t => cell(t, '#ffc000')));
+  };
+  start();
+  let tot = 0, n = 0; const cnt = { pending: 0, bought: 0, missing: 0 };
+  groups.forEach(g => {
+    if (left() < RH * 3) start();
+    addRow(RH, [cell(g.name + (g.notes ? ' - ' + g.notes : ''), '#ffc000', { span: 5, color: '#7030a0' })]);
+    const c = { pending: 0, bought: 0, missing: 0 };
+    g.meds.forEach(md => {
+      if (left() < RH * 2) { start(); addRow(RH, [cell(g.name + ' (تابع)', '#ffc000', { span: 5, color: '#7030a0' })]); }
+      const st = medSt(md), bg = MBG[st];
+      c[st]++; cnt[st]++; n++;
+      addRow(RH, [cell(md.drugName, bg), cell(has(md.qty) ? plain(md.qty) : '—', bg, { num: true }),
+        cell(has(md.price) ? plain(md.price) : '—', bg, { num: true }),
+        cell(has(md.price) ? plain(lineTotal(md)) : '—', bg, { num: true }), cell(MSTAT[st].t, bg)]);
+    });
+    const sub = sumMeds(g.meds); tot += sub;
+    addRow(RH, [cell('المجموع', '#ffff00', { span: 3 }), cell(plain(sub), '#ed7d31', { num: true }),
+      cell('اشتُري ' + c.bought + ' من ' + g.meds.length, '#ffff00')]);
+  });
+  if (left() < RH * 2 + 10) start();
+  addRow(RH + 10, [cell('مجموع أدوية الشهر (' + n + ')', '#92d050', { span: 3 }), cell(plain(tot), '#ed7d31', { num: true }), cell('', '#92d050')]);
+  addRow(RH, [cell('اشتُري ' + cnt.bought + '    لم يوجد ' + cnt.missing + '    لم يُشترَ ' + cnt.pending, '#c5e5f5', { span: 5 })]);
+  return pages;
+}
+async function buildMedsReport(seq, from, to) {
+  const ms = (await db.collection('medications').where('month', '>=', from).where('month', '<=', to).get()).docs.map(d => d.data());
+  await document.fonts.ready;
+  if (seq !== repSeq) return;
+  const byTime = (a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12);
+  const months = [...new Set(ms.map(x => x.month))].sort();
+  const R = $('rbody');
+  months.forEach(m => {
+    const mine = ms.filter(x => x.month === m);
+    const groups = [];
+    bens.forEach(b => { const a = mine.filter(x => x.beneficiaryId === b.id).sort(byTime); if (a.length) groups.push({ name: b.name, notes: b.notes, meds: a }); });
+    const known = new Set(bens.map(b => b.id));
+    const orphan = mine.filter(x => !known.has(x.beneficiaryId)).sort(byTime);
+    if (orphan.length) groups.push({ name: 'مستفيد محذوف', meds: orphan });
+    medPages(m, groups).forEach(pg => R.appendChild(pg));
+  });
+  fitText();
+  const pages = R.querySelectorAll('.page').length;
+  $('rinfo').textContent = months.length ? 'عدد الصفحات: ' + pages : 'لا توجد أدوية في هذه الفترة.';
+  $('btnPrint').disabled = !months.length;
+  if (months.length) {
+    const label = m => (MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m) + ' ' + m.slice(0, 4);
+    await prepareShare(seq, 'أدوية المستفيدين ' + label(months[0]) + (months.length > 1 ? ' - ' + label(months[months.length - 1]) : ''));
+  }
+}
 let repSeq = 0;
 async function buildReport() {
   const seq = ++repSeq;
@@ -937,6 +1020,7 @@ async function buildReport() {
   $('btnShare').disabled = true; pdfFile = null;
   $('rinfo').textContent = 'جارٍ التحميل…';
   try {
+    if (repMode === 'meds') { await buildMedsReport(seq, from, to); return; }
     // المشرف: من النسخة المحفوظة. الزائر: من الخادم، أو مما حُفظ إن انقطعت الشبكة
     const get = async (name, all) => all ? all.filter(x => x.month >= from && x.month <= to)
       : (await db.collection(name).where('month', '>=', from).where('month', '<=', to).get()).docs.map(d => d.data());
@@ -960,7 +1044,13 @@ async function buildReport() {
   }
 }
 function setRange(from, to) { $('rfrom').value = from; $('rto').value = to; buildReport(); }
+$('btnMedRep').onclick = () => {
+  repMode = 'meds'; $('rkind').hidden = false;
+  $('app').hidden = true; $('report').hidden = false; window.scrollTo(0, 0);
+  setRange(month(), month());
+};
 $('btnReport').onclick = () => {
+  repMode = 'sheet'; $('rkind').hidden = true;
   $('app').hidden = true; $('report').hidden = false; window.scrollTo(0, 0);
   setRange(month(), month());
 };
