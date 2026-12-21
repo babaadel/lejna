@@ -75,6 +75,7 @@ a{color:var(--main);font-weight:700}
 .page{display:block;width:100%;aspect-ratio:1000/1414;margin:0 0 12px;background:#fff;font-weight:700}
 @page{size:A4 portrait;margin:8mm}
 body.viewer .edit-only,body.viewer .admin-only{display:none!important}
+body:not(.viewer) .viewer-only{display:none!important}
 body.mclosed #pane-don .edit-only,body.mclosed #pane-acc .edit-only,body.mclosed .lockm{display:none!important}
 [hidden]{display:none!important}
 @media print{
@@ -118,6 +119,7 @@ tr{break-inside:avoid}
     <label for="sm">الشهر</label>
     <input id="sm" type="month" dir="ltr">
     <p class="bad admin-only" id="mlock" hidden>🔒 هذا الشهر مغلق: للاطلاع فقط. يمكن إعادة فتحه من تبويب «الحساب».</p>
+    <p class="ok viewer-only" id="vlock" hidden>✅ تمت عملية هذا الشهر وأُغلق للاطلاع فقط.</p>
   </div>
 
   <nav class="tabs" role="tablist">
@@ -567,6 +569,12 @@ async function start(user) {
       render();
     }, () => {}));
   }
+  // الزائر يقرأ حالة الإغلاق فقط (وثائق kind == 'close')، ولا يغلق ولا يفتح. يبقى شهره الافتراضي شهر التقويم
+  if (!admin) unsub.push(db.collection('reserveRuns').where('kind', '==', 'close').onSnapshot(s => {
+    mstate = {};
+    s.docs.forEach(d => { if (d.id.startsWith('close_')) mstate[d.id.slice(6)] = d.data().closed === true; });
+    render();
+  }, () => {}));
   watchMonth();
   useShared();
 }
@@ -713,6 +721,7 @@ function render() {
   const closedNow = isClosed(month()), rest = D - P;
   document.body.classList.toggle('mclosed', closedNow);
   $('mlock').hidden = !closedNow;
+  $('vlock').hidden = !closedNow;
   $('btnClose').hidden = closedNow; $('btnReopen').hidden = !closedNow;
   const rem = (rest >= 0 ? 'الباقي ' : 'العجز ') + fmt(Math.abs(rest));
   $('cstate').textContent = closedNow
