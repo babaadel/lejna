@@ -36,6 +36,9 @@ tr.m-bought td{background:rgba(14,107,92,.12)}
 tr.m-missing td{background:rgba(179,38,30,.12)}
 tr.m-missing .mname span{text-decoration:line-through;text-decoration-thickness:1px}
 .mhint{display:block;color:var(--mute);margin-bottom:8px}
+.btab td b,.btab td small{display:block}
+.btab td small{color:var(--mute)}
+.btab .acts{flex-direction:column;flex-wrap:nowrap;align-items:stretch}
 .srow.sub{padding:5px 14px 5px 0;border-top:0;font-size:.9rem;color:var(--mute)}
 .err{color:var(--bad);min-height:1.6em;margin:8px 0 0}
 .empty{color:var(--mute);text-align:center;padding:12px}
@@ -289,16 +292,21 @@ tr{break-inside:avoid}
   <div id="pane-ben" class="admin-only" hidden>
   <div class="box">
     <h2>المستفيدون</h2>
-    <div class="edit-only">
+    <label for="bq">البحث بالاسم</label>
+    <input id="bq" type="search" placeholder="اكتب جزءاً من اسم المستفيد" autocomplete="off">
+    <p class="mhint" id="bcount" style="margin:8px 0 0"></p>
+    <button class="ghost sm" id="btnBAll" style="margin-top:8px">عرض الكل</button>
+  </div>
+  <div id="blist"></div>
+  <div class="box edit-only">
+    <h2>إضافة مستفيد</h2>
     <label for="nm">الاسم</label>
     <input id="nm">
     <label for="nt">ملاحظات</label>
     <textarea id="nt" rows="2"></textarea>
     <p class="err" id="aerr"></p>
     <button id="btnAdd">إضافة مستفيد</button>
-    </div>
   </div>
-  <div id="blist"></div>
   </div>
 </section>
 
@@ -611,6 +619,41 @@ function renderSurplus(named, general = 0) {
 }
 
 /* العرض */
+/* المستفيدون: جدول صف لكل مستفيد، ولا يظهر إلا بالبحث بالاسم أو بزر «عرض الكل» */
+let showAllBens = false;
+function renderBens() {
+  const L = $('blist'); L.textContent = '';
+  const q = nameKey($('bq').value);
+  $('btnBAll').hidden = !!q || !bens.length;
+  $('btnBAll').textContent = showAllBens ? 'إخفاء القائمة' : 'عرض الكل';
+  if (!bens.length) { $('bcount').textContent = 'لا يوجد مستفيدون بعد. أضف أول مستفيد.'; return; }
+  let list;
+  if (q) { list = bens.filter(b => nameKey(b.name).includes(q)); $('bcount').textContent = list.length + ' نتيجة من ' + bens.length + ' مستفيد'; }
+  else if (showAllBens) { list = bens; $('bcount').textContent = 'كل المستفيدين: ' + bens.length; }
+  else { $('bcount').textContent = 'عدد المستفيدين: ' + bens.length + '. اكتب الاسم للبحث أو اضغط «عرض الكل».'; return; }
+  if (!list.length) { L.appendChild(el('p', 'لا يوجد مستفيد بهذا الاسم.', 'empty')); return; }
+  const T = el('tbody');
+  list.forEach(b => {
+    const mine = meds.filter(x => x.beneficiaryId === b.id);
+    const mc = medCounts(mine);
+    const mcTxt = ['bought', 'missing', 'pending'].filter(k => mc[k]).map(k => MSTAT[k].i + mc[k]).join(' ');
+    const who = el('div'); who.append(el('b', b.name)); if (b.notes) who.append(el('small', b.notes));
+    const dr = el('div'); dr.append(el('b', mine.length ? mine.length + ' دواء' : '—')); if (mine.length) dr.append(el('small', mcTxt));
+    const acts = el('div', undefined, 'acts');
+    acts.append(btn('فتح', () => openDetail(b.id), 'sm'), btn('تعديل', () => edit(b.ref, b, BF), 'ghost sm edit-only'),
+      btn('حذف', () => { if (confirm('حذف ' + b.name + '؟')) save(b.ref.delete()); }, 'ghost sm edit-only'));
+    T.appendChild(tr(td(who), td(dr), td(sumMeds(mine) > 0 ? fmt(sumMeds(mine)) : '—', 'num'), td(acts)));
+  });
+  const tab = el('table', undefined, 'btab');
+  const hd = el('thead'); hd.appendChild(tr(el('th', 'المستفيد'), el('th', 'الأدوية'), el('th', 'المجموع'), el('th')));
+  tab.append(hd, T);
+  const wrap = el('div', undefined, 'tw'); wrap.appendChild(tab);
+  const box = el('div', undefined, 'box'); box.appendChild(wrap);
+  L.appendChild(box);
+}
+$('bq').oninput = renderBens;
+$('btnBAll').onclick = () => { showAllBens = !showAllBens; renderBens(); };
+
 function render() {
   const D = donors.reduce((t, x) => t + (Number(x.amount) || 0), 0);
   const P = pharms.reduce((t, x) => t + (Number(x.amount) || 0), 0);
@@ -685,21 +728,7 @@ function render() {
   $('s3').className = R < 0 ? 'bad' : 'ok';
   $('s4').textContent = R < 0 ? 'عجز هذا الشهر، يُغطّى من فائض اللجنة.' : '';
 
-  const L = $('blist'); L.textContent = '';
-  if (!bens.length) L.appendChild(el('p', 'لا يوجد مستفيدون بعد. أضف أول مستفيد.', 'empty'));
-  bens.forEach(b => {
-    const mine = meds.filter(x => x.beneficiaryId === b.id);
-    const info = el('div');
-    const mc = medCounts(mine);
-    const mcTxt = ['bought', 'missing', 'pending'].filter(k => mc[k]).map(k => MSTAT[k].i + mc[k]).join(' ');
-    info.append(el('b', b.name), el('small', [b.notes, mine.length ? mine.length + ' دواء' + (sumMeds(mine) > 0 ? ' - ' + fmt(sumMeds(mine)) : '') + ' - ' + mcTxt : 'لا أدوية هذا الشهر'].filter(Boolean).join(' - ')));
-    const acts = el('div', undefined, 'acts');
-    acts.append(btn('فتح', () => openDetail(b.id), 'sm'), btn('تعديل', () => edit(b.ref, b, BF), 'ghost sm edit-only'),
-      btn('حذف', () => { if (confirm('حذف ' + b.name + '؟')) save(b.ref.delete()); }, 'ghost sm edit-only'));
-    const box = el('div', undefined, 'box row');
-    box.append(info, acts);
-    L.appendChild(box);
-  });
+  renderBens();
   if (cur) renderDetail();
 }
 
@@ -1288,6 +1317,7 @@ $('btnAdd').onclick = async () => {
   try {
     save(db.collection('beneficiaries').add({ name, notes: $('nt').value.trim(), active: true, createdAt: stamp() }));
     $('nm').value = $('nt').value = '';
+    $('bq').value = name; renderBens();
     toast('تم حفظ المستفيد ✓');
   } catch (e) { $('aerr').textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
 };
