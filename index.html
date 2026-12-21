@@ -288,7 +288,17 @@ tr{break-inside:avoid}
     <button id="btnClose">إتمام العملية وإغلاق الشهر</button>
     <button class="ghost" id="btnReopen" hidden>إعادة فتح الشهر للتعديل</button>
   </div>
+  <div class="box admin-only">
+    <h2>نسخة احتياطية</h2>
+    <p class="mhint" id="bkinfo" style="margin:0 0 8px"></p>
+    <div class="acts">
+      <button id="btnBkJson">نسخة كاملة (JSON)</button>
+      <button class="ghost" id="btnBkXlsx">ملف Excel</button>
+    </div>
+    <small class="mhint" style="margin:8px 0 0">النسخة الكاملة للحفظ والاسترجاع عند الحاجة، وملف Excel للقراءة والطباعة. احفظ كليهما خارج الهاتف (أرسلهما إلى نفسك في واتساب أو انقلهما إلى الحاسوب).</small>
+  </div>
   <button id="btnReport">طباعة التقرير (PDF)</button>
+  <button class="ghost" id="btnYearRep" style="width:100%;margin-top:8px">حصيلة السنة (PDF)</button>
   </div>
 
   <div id="pane-ben" class="admin-only" hidden>
@@ -1009,6 +1019,71 @@ async function buildMedsReport(seq, from, to) {
     await prepareShare(seq, 'أدوية المستفيدين ' + label(months[0]) + (months.length > 1 ? ' - ' + label(months[months.length - 1]) : ''));
   }
 }
+/* حصيلة السنة: صفحة واحدة بجدول الأشهر، يراها الجميع. والمشرف يزيد عليها أرقام المستفيدين والأدوية */
+const YCOLS = [240, 200, 160, 200, 200]; // من اليمين: الشهر، التبرعات، المتبرعون، المدفوع، الباقي
+function buildYearSheet(from, to, ds, ps, extra) {
+  const months = [...new Set([...ds, ...ps].map(x => x.month))].sort();
+  const D = sumAmt(ds), P = sumAmt(ps), label = m => (MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m) + ' ' + m.slice(0, 4);
+  const wholeYear = from.slice(0, 4) === to.slice(0, 4) && from.slice(5) === '01' && to.slice(5) === '12';
+  const GREEN = '#92d050', YEL = '#ffff00', ORG = '#ed7d31', GOLD = '#ffc000', BLUE = '#00b0f0', LB = '#c5e5f5', W = '#fff';
+  const lines = [
+    ['مجموع التبرعات', plain(D), GREEN], ['المدفوع للصيدليات', plain(P), LB], ['الباقي', plain(D - P), GREEN],
+    ['عدد المتبرعين (الأسماء المختلفة)', String(new Set(ds.map(x => nameKey(x.name))).size), W],
+    ['عدد الأشهر', String(months.length), W]
+  ];
+  if (extra) {
+    lines.push(['عدد المستفيدين المسجلين', String(extra.ben), W]);
+    lines.push(['الأدوية (' + extra.meds + ')', 'اشتُري ' + extra.c.bought + '   لم يوجد ' + extra.c.missing + '   لم يُشترَ ' + extra.c.pending, W]);
+  }
+  const SH = 58, fixed = 90 + 24 + lines.length * SH + 24 + 54 + 58 + 70;
+  const RH = Math.max(26, Math.min(54, Math.floor((PH - 4 - fixed) / Math.max(months.length, 1))));
+  const page = svg('svg', { class: 'page', viewBox: '0 0 ' + PW + ' ' + PH, direction: 'rtl' });
+  let y = 2;
+  const addRow = (h, cells) => {
+    let col = 0, x = PW - 2;
+    cells.forEach(c => {
+      let w = 0;
+      for (let i = 0; i < (c.span || 1); i++) w += YCOLS[col++] * (PW - 4) / PW;
+      x -= w;
+      page.appendChild(svg('rect', { x, y, width: w, height: h, fill: c.bg, stroke: '#000', 'stroke-width': 1.5 }));
+      const t = svg('text', {
+        x: x + w / 2, y: y + h / 2, 'font-size': Math.min(h * 0.56, c.big ? 38 : 30), 'text-anchor': 'middle',
+        'dominant-baseline': 'central', fill: c.color || '#000', 'data-max': w - 12
+      }, c.text);
+      if (c.num) t.setAttribute('direction', 'ltr');
+      page.appendChild(t);
+    });
+    y += h;
+  };
+  addRow(90, [cell(wholeYear ? 'حصيلة سنة ' + from.slice(0, 4) : 'حصيلة من ' + label(from) + ' إلى ' + label(to), '#4ea72e', { span: 5, big: true })]);
+  addRow(24, [cell('', W, { span: 5 })]);
+  lines.forEach(([a, b, bg]) => addRow(SH, [cell(a, YEL, { span: 2 }), cell(b, bg, { span: 3, num: /^-?\d+$/.test(b) })]));
+  addRow(24, [cell('', W, { span: 5 })]);
+  addRow(54, ['الشهر', 'التبرعات', 'المتبرعون', 'المدفوع', 'الباقي'].map(t => cell(t, GOLD)));
+  months.forEach(m => {
+    const dm = ds.filter(x => x.month === m), pm = sumAmt(ps.filter(x => x.month === m)), d = sumAmt(dm);
+    addRow(RH, [cell(label(m), W), cell(plain(d), W, { num: true }), cell(String(dm.length), W, { num: true }), cell(plain(pm), W, { num: true }), cell(plain(d - pm), W, { num: true })]);
+  });
+  addRow(58, [cell('المجموع', YEL), cell(plain(D), ORG, { num: true }), cell(String(ds.length), ORG, { num: true }), cell(plain(P), ORG, { num: true }), cell(plain(D - P), ORG, { num: true })]);
+  addRow(70, [cell('والحمد لله من قبل ومن بعد', BLUE, { span: 5 })]);
+  return { page, months };
+}
+async function buildYearReport(seq, from, to, ds, ps) {
+  let extra = null;
+  if (adminMode) {
+    try {
+      const ms = (await db.collection('medications').where('month', '>=', from).where('month', '<=', to).get()).docs.map(d => d.data());
+      extra = { ben: bens.length, meds: ms.length, c: medCounts(ms) };
+    } catch (e) { extra = null; }
+  }
+  if (seq !== repSeq) return;
+  const { page, months } = buildYearSheet(from, to, ds, ps, extra);
+  if (!months.length) { $('rinfo').textContent = 'لا توجد بيانات في هذه الفترة.'; return; }
+  $('rbody').appendChild(page); fitText();
+  $('rinfo').textContent = 'عدد الصفحات: 1';
+  $('btnPrint').disabled = false;
+  await prepareShare(seq, 'حصيلة ' + (from.slice(0, 4) === to.slice(0, 4) ? 'سنة ' + from.slice(0, 4) : from + ' إلى ' + to));
+}
 let repSeq = 0;
 async function buildReport() {
   const seq = ++repSeq;
@@ -1027,6 +1102,7 @@ async function buildReport() {
     const [ds, ps] = await Promise.all([get('donations', allDon), get('pharmacies', allPh)]);
     await document.fonts.ready;
     if (seq !== repSeq) return;
+    if (repMode === 'year') { await buildYearReport(seq, from, to, ds, ps); return; }
     const byTime = (a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12);
     const months = [...new Set([...ds, ...ps].map(x => x.month))].sort();
     months.forEach(m => R.appendChild(buildSheet(m,
@@ -1049,6 +1125,12 @@ $('btnMedRep').onclick = () => {
   $('app').hidden = true; $('report').hidden = false; window.scrollTo(0, 0);
   setRange(month(), month());
 };
+$('btnYearRep').onclick = () => {
+  repMode = 'year'; $('rkind').hidden = true;
+  $('app').hidden = true; $('report').hidden = false; window.scrollTo(0, 0);
+  const y = (month() || calNow()).slice(0, 4);
+  setRange(y + '-01', y + '-12');
+};
 $('btnReport').onclick = () => {
   repMode = 'sheet'; $('rkind').hidden = true;
   $('app').hidden = true; $('report').hidden = false; window.scrollTo(0, 0);
@@ -1059,6 +1141,103 @@ $('btnYear').onclick = () => { const y = ($('rfrom').value || month()).slice(0, 
 $('btnOne').onclick = () => setRange(month(), month());
 $('btnRBack').onclick = () => { $('report').hidden = true; $('app').hidden = false; };
 $('btnPrint').onclick = () => window.print();
+
+/* نسخة احتياطية: ملف JSON كامل للاسترجاع، وملف Excel يُقرأ من اليمين. تُنشأ كلها في الهاتف */
+const crcT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = crcT[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+function zipStore(files, type) {
+  const enc = new TextEncoder(), parts = [], cen = []; let off = 0;
+  const u16 = v => [v & 255, (v >>> 8) & 255], u32 = v => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255];
+  files.forEach(([name, text]) => {
+    const nm = enc.encode(name), data = enc.encode(text), crc = crc32(data), sz = data.length;
+    const lh = new Uint8Array([0x50, 0x4b, 3, 4, ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(sz), ...u32(sz), ...u16(nm.length), ...u16(0)]);
+    parts.push(lh, nm, data);
+    cen.push(new Uint8Array([0x50, 0x4b, 1, 2, ...u16(20), ...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(sz), ...u32(sz), ...u16(nm.length), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), nm);
+    off += lh.length + nm.length + sz;
+  });
+  const cenLen = cen.reduce((t, x) => t + x.length, 0);
+  const end = new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, ...u16(files.length), ...u16(files.length), ...u32(cenLen), ...u32(off), 0, 0]);
+  return new Blob([...parts, ...cen, end], { type });
+}
+const xe = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const XNS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', XHEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+function sheetXml(rows, widths) {
+  const body = rows.map((r, ri) => '<row r="' + (ri + 1) + '">' + r.map((v, ci) => {
+    const ref = String.fromCharCode(65 + ci) + (ri + 1), st = ri === 0 ? ' s="1"' : '';
+    if (typeof v === 'number' && isFinite(v)) return '<c r="' + ref + '"' + st + '><v>' + v + '</v></c>';
+    if (v === null || v === undefined || v === '') return '';
+    return '<c r="' + ref + '" t="inlineStr"' + st + '><is><t xml:space="preserve">' + xe(v) + '</t></is></c>';
+  }).join('') + '</row>').join('');
+  return XHEAD + '<worksheet ' + XNS + '><sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>' +
+    widths.map((w, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>').join('') + '</cols><sheetData>' + body + '</sheetData></worksheet>';
+}
+function xlsxBlob(sheets) { // sheets: [[الاسم، الصفوف (الأولى عناوين)، العروض]]
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const files = [
+    ['[Content_Types].xml', XHEAD + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') + '</Types>'],
+    ['_rels/.rels', XHEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ['xl/workbook.xml', XHEAD + '<workbook ' + XNS + ' xmlns:r="' + R + '"><sheets>' + sheets.map((sh, i) => '<sheet name="' + xe(sh[0]) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>').join('') + '</sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels', XHEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((_, i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + R + '/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join('') +
+      '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + R + '/styles" Target="styles.xml"/></Relationships>'],
+    ['xl/styles.xml', XHEAD + '<styleSheet ' + XNS + '><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>']
+  ];
+  sheets.forEach((sh, i) => files.push(['xl/worksheets/sheet' + (i + 1) + '.xml', sheetXml(sh[1], sh[2])]));
+  return zipStore(files, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+}
+const plainVal = v => {
+  if (v && typeof v.toDate === 'function') return v.toDate().toISOString();
+  if (v && typeof v === 'object' && v.seconds !== undefined) return new Date(v.seconds * 1000).toISOString();
+  return v;
+};
+async function dumpAll() {
+  const out = {}; let cache = false;
+  for (const n of ['donations', 'pharmacies', 'beneficiaries', 'medications', 'reserve', 'reserveRuns']) {
+    const sn = await db.collection(n).get();
+    if (sn.metadata && sn.metadata.fromCache) cache = true;
+    out[n] = sn.docs.map(d => { const o = { id: d.id }, x = d.data(); for (const k in x) o[k] = plainVal(x[k]); return o; });
+  }
+  return { out, cache };
+}
+function saveBlob(blob, filename) {
+  const a = el('a'); a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(a.href); }, 4000);
+}
+function bkInfo() {
+  let t = ''; try { t = localStorage.getItem('lejna:bk') || ''; } catch (e) {}
+  $('bkinfo').textContent = t ? 'آخر نسخة احتياطية: ' + t : 'لم تُنشأ نسخة احتياطية بعد.';
+}
+function bkDone(cache) {
+  try { localStorage.setItem('lejna:bk', new Date().toISOString().slice(0, 10)); } catch (e) {}
+  bkInfo(); toast(cache ? 'تم الحفظ من نسخة الهاتف (لا اتصال) ✓' : 'تم تنزيل النسخة ✓');
+}
+async function runBackup(kind) {
+  const b = $(kind === 'json' ? 'btnBkJson' : 'btnBkXlsx'); b.disabled = true;
+  try {
+    const { out, cache } = await dumpAll(), day = new Date().toISOString().slice(0, 10);
+    if (kind === 'json') {
+      saveBlob(new Blob([JSON.stringify({ app: 'lejna', version: 1, exportedAt: new Date().toISOString(), fromCache: cache, collections: out }, null, 1)], { type: 'application/json' }), 'لجنة الأدوية - نسخة كاملة ' + day + '.json');
+    } else {
+      const benName = {}; out.beneficiaries.forEach(x => { benName[x.id] = x.name; });
+      const byM = (a, b) => String(a[0]).localeCompare(String(b[0])) || String(a[1]).localeCompare(String(b[1]), 'ar');
+      const num = v => (v === null || v === undefined || v === '' ? '' : Number(v));
+      const sheets = [
+        ['التبرعات', [['الشهر', 'الاسم', 'المبلغ', 'من الاحتياطي'], ...out.donations.map(x => [x.month, x.name, num(x.amount), x.reserveId ? 'نعم' : '']).sort(byM)], [12, 30, 14, 14]],
+        ['الصيدليات', [['الشهر', 'الصيدلية', 'المبلغ'], ...out.pharmacies.map(x => [x.month, x.name, num(x.amount)]).sort(byM)], [12, 30, 14]],
+        ['المستفيدون', [['الاسم', 'ملاحظات'], ...out.beneficiaries.map(x => [x.name, x.notes || '']).sort((a, c) => String(a[0]).localeCompare(String(c[0]), 'ar'))], [30, 40]],
+        ['الأدوية', [['الشهر', 'المستفيد', 'الدواء', 'الكمية', 'السعر', 'المجموع', 'الحالة'], ...out.medications.map(x => [x.month, benName[x.beneficiaryId] || 'مستفيد محذوف', x.drugName, num(x.qty), num(x.price), has(x.price) ? lineTotal(x) : '', MSTAT[medSt(x)].t]).sort((a, c) => byM(a, c) || String(a[2]).localeCompare(String(c[2]), 'ar'))], [12, 26, 28, 10, 12, 12, 14]],
+        ['الاحتياطي', [['الاسم', 'الرصيد', 'الخصم الشهري', 'النوع'], ...out.reserve.map(x => [x.name, num(x.balance), num(x.monthly), x.general ? 'بدون اسم' : 'بالاسم'])], [30, 14, 14, 14]],
+        ['الأشهر المغلقة', [['الشهر', 'الحالة', 'الباقي عند الإغلاق'], ...out.reserveRuns.filter(x => String(x.id).startsWith('close_')).map(x => [String(x.id).slice(6), x.closed ? 'مغلق' : 'أُعيد فتحه', num(x.remainder)]).sort(byM)], [12, 14, 20]]
+      ];
+      saveBlob(xlsxBlob(sheets), 'لجنة الأدوية - بيانات ' + day + '.xlsx');
+    }
+    bkDone(cache);
+  } catch (e) { toast('تعذّرت النسخة الاحتياطية. حاول مرة أخرى.'); }
+  b.disabled = false;
+}
+$('btnBkJson').onclick = () => runBackup('json');
+$('btnBkXlsx').onclick = () => runBackup('xlsx');
+bkInfo();
 
 /* الإضافة */
 $('btnDon').onclick = async () => {
