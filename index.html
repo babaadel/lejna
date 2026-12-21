@@ -105,7 +105,9 @@ tr{break-inside:avoid}
     <label for="pw">كلمة السر</label>
     <input id="pw" type="password" autocomplete="current-password" dir="ltr">
     <p class="err" id="lerr"></p>
+    <p class="ok" id="lok" hidden></p>
     <div class="acts"><button id="btnLogin">دخول</button><button class="ghost" id="btnLoginBack">رجوع</button></div>
+    <button class="ghost sm" id="btnForgot" type="button" style="margin-top:10px">نسيت كلمة السر؟</button>
   </div>
 </section>
 
@@ -179,10 +181,19 @@ tr{break-inside:avoid}
       </div>
     </div>
     <p>للتواصل مع المشرفين عبر واتساب:</p>
-    <ul>
-      <li><a href="https://wa.me/22226468188" target="_blank" rel="noopener"><bdi dir="ltr">26468188</bdi></a></li>
-      <li><a href="https://wa.me/22226432278" target="_blank" rel="noopener"><bdi dir="ltr">26432278</bdi></a></li>
-    </ul>
+    <ul id="cl"></ul>
+    <div class="admin-only">
+      <button class="ghost sm" id="btnCEdit">تعديل أرقام التواصل</button>
+      <div id="cedit" hidden>
+        <div id="crows"></div>
+        <p class="err" id="cerr"></p>
+        <div class="acts">
+          <button class="ghost sm" id="btnCAdd">إضافة رقم</button>
+          <button class="sm" id="btnCSave">حفظ</button>
+          <button class="ghost sm" id="btnCCancel">إلغاء</button>
+        </div>
+      </div>
+    </div>
   </div>
   </div>
 
@@ -304,7 +315,10 @@ tr{break-inside:avoid}
       <button id="btnBkJson">نسخة كاملة (JSON)</button>
       <button class="ghost" id="btnBkXlsx">ملف Excel</button>
     </div>
-    <small class="mhint" style="margin:8px 0 0">النسخة الكاملة للحفظ والاسترجاع عند الحاجة، وملف Excel للقراءة والطباعة. احفظ كليهما خارج الهاتف (أرسلهما إلى نفسك في واتساب أو انقلهما إلى الحاسوب).</small>
+    <button class="ghost sm" id="btnRestore" style="margin-top:8px">استرجاع المفقود من نسخة (JSON)</button>
+    <input type="file" id="rsFile" accept=".json,application/json" hidden>
+    <p class="mhint" id="rsmsg" style="margin:8px 0 0"></p>
+    <small class="mhint" style="margin:8px 0 0">النسخة الكاملة للحفظ والاسترجاع عند الحاجة، وملف Excel للقراءة والطباعة. احفظ كليهما خارج الهاتف (أرسلهما إلى نفسك في واتساب أو انقلهما إلى الحاسوب). «استرجاع المفقود» يُعيد ما حُذف خطأً من نسخة قديمة، ولا يُعدّل ما هو موجود.</small>
   </div>
   <button id="btnReport">طباعة التقرير (PDF)</button>
   <button class="ghost" id="btnYearRep" style="width:100%;margin-top:8px">حصيلة السنة (PDF)</button>
@@ -316,8 +330,10 @@ tr{break-inside:avoid}
     <label for="bq">البحث بالاسم</label>
     <input id="bq" type="search" placeholder="اكتب جزءاً من اسم المستفيد" autocomplete="off">
     <p class="mhint" id="bcount" style="margin:8px 0 0"></p>
+    <p class="ok" id="mcnote" hidden style="margin:8px 0 0"></p>
     <div class="acts" style="margin-top:8px">
       <button class="ghost sm" id="btnBAll">عرض الكل</button>
+      <button class="ghost sm edit-only" id="btnMedCopy" hidden>نسخ أدوية الشهر السابق</button>
       <button class="ghost sm" id="btnMedRep">تقرير المستفيدين وأدويتهم (PDF)</button>
     </div>
   </div>
@@ -426,6 +442,7 @@ let bens = [], donors = [], meds = [], pharms = [], reserve = [], runExists = fa
 /* إغلاق الشهر: حالة كل شهر في reserveRuns/close_YYYY-MM (للمشرف وحده): true مغلق، false أُعيد فتحه،
    وغيابها يعني الوضع القديم: الشهر المنتهي يُحسب باقيه تلقائياً دون قفل */
 let mstate = {}, monthTouched = false, selDon = null;
+let allMeds = null, medSynced = false, mcExists = false, mcLoaded = false, mstLoaded = false, copyingMeds = false, mcNote = null;
 const calNow = () => new Date().toISOString().slice(0, 7);
 const nextMonth = m => { let [y, k] = m.split('-').map(Number); if (++k > 12) { k = 1; y++; } return y + '-' + String(k).padStart(2, '0'); };
 const activeMonth = () => { let c = calNow(); while (mstate[c] === true) c = nextMonth(c); return c; };
@@ -524,8 +541,25 @@ auth.onAuthStateChanged(user => {
 });
 $('btnShowLogin').onclick = () => { $('app').hidden = true; $('login').hidden = false; };
 $('btnLoginBack').onclick = () => { $('login').hidden = true; $('app').hidden = false; };
+$('btnForgot').onclick = async () => {
+  const email = $('em').value.trim(), L = $('lerr'), K = $('lok'), B = $('btnForgot');
+  L.textContent = ''; K.hidden = true;
+  if (!/^\S+@\S+\.\S+$/.test(email)) { L.textContent = 'اكتب بريدك الإلكتروني في الخانة أعلاه ثم اضغط «نسيت كلمة السر».'; return; }
+  if (!navigator.onLine) { L.textContent = 'إرسال الرابط يحتاج إلى إنترنت.'; return; }
+  B.disabled = true;
+  try { await auth.sendPasswordResetEmail(email); }
+  catch (e) {
+    const c = e && e.code;
+    if (c === 'auth/invalid-email') { L.textContent = 'البريد غير صحيح. تأكد من كتابته.'; B.disabled = false; return; }
+    if (c === 'auth/too-many-requests') { L.textContent = 'محاولات كثيرة. انتظر قليلاً ثم أعد المحاولة.'; B.disabled = false; return; }
+    if (c === 'auth/network-request-failed') { L.textContent = 'تعذّر الاتصال. أعد المحاولة.'; B.disabled = false; return; }
+    // بقية الأخطاء (مثل بريد غير مسجل) لا نكشف بها من هو مسجل: الرسالة واحدة
+  }
+  B.disabled = false;
+  K.textContent = 'إن كان هذا البريد مسجلاً أُرسل إليه رابط تغيير كلمة السر. افحص الوارد والرسائل غير المرغوبة (Spam).'; K.hidden = false;
+};
 $('btnLogin').onclick = async () => {
-  $('lerr').textContent = '';
+  $('lerr').textContent = ''; $('lok').hidden = true;
   try { await auth.signInWithEmailAndPassword($('em').value.trim(), $('pw').value); }
   catch (e) { $('lerr').textContent = navigator.onLine ? 'البريد أو كلمة السر غير صحيحة.' : 'الدخول يحتاج إلى إنترنت.'; }
 };
@@ -535,7 +569,7 @@ $('btnOut').onclick = () => {
 };
 const netState = () => { $('net').hidden = navigator.onLine; };
 addEventListener('offline', netState);
-addEventListener('online', () => { netState(); maybeAuto(); });
+addEventListener('online', () => { netState(); maybeAuto(); maybeCopyMeds(); });
 netState();
 
 function stop() {
@@ -545,6 +579,7 @@ function stop() {
   allDon = allPh = null;
   donSynced = false;
   mstate = {}; monthTouched = false;
+  allMeds = null; medSynced = false; mstLoaded = false; mcNote = null;
 }
 async function start(user) {
   let admin = false;
@@ -583,13 +618,19 @@ async function start(user) {
       render(); maybeAuto();
     }, () => {}));
     unsub.push(db.collection('pharmacies').onSnapshot(s => { allPh = s.docs.map(d => d.data()); render(); }, () => {}));
-    unsub.push(db.collection('medications').onSnapshot(() => {}, () => {}));
+    // كل الأدوية في الهاتف: لنسخ أدوية الشهر السابق ولتعمل دون إنترنت
+    unsub.push(db.collection('medications').onSnapshot({ includeMetadataChanges: true }, s => {
+      allMeds = s.docs.map(d => ({ id: d.id, ref: d.ref, ...d.data() }));
+      if (!s.metadata?.fromCache) medSynced = true;
+      renderBens(); maybeCopyMeds();
+    }, () => {}));
     unsub.push(db.collection('reserveRuns').onSnapshot(s => {
       mstate = {};
       s.docs.forEach(d => { if (d.id.startsWith('close_')) mstate[d.id.slice(6)] = d.data().closed === true; });
+      mstLoaded = true;
       const a = activeMonth(); // ما لم يختر المشرف شهراً بنفسه نفتح أول شهر غير مغلق
       if (!monthTouched && $('sm').value !== a) { $('sm').value = a; watchMonth(); }
-      render();
+      render(); maybeCopyMeds();
     }, () => {}));
   }
   // الزائر يقرأ حالة الإغلاق فقط (وثائق kind == 'close')، ولا يغلق ولا يفتح. يبقى شهره الافتراضي شهر التقويم
@@ -604,12 +645,17 @@ async function start(user) {
     wallets = x && Array.isArray(x.items) && x.items.length ? x.items : WALLETS0;
     renderWallets();
   }, () => {}));
+  unsub.push(db.collection('settings').doc('contacts').onSnapshot(sn => {
+    const x = sn.exists ? sn.data() : null;
+    contacts = x && Array.isArray(x.items) && x.items.length ? x.items : CONTACTS0;
+    renderContacts();
+  }, () => {}));
   watchMonth();
   useShared();
 }
 function watchMonth() {
   selDon = null;
-  unM.forEach(f => f()); unM = []; donors = []; meds = []; pharms = []; runLoaded = false; runExists = false;
+  unM.forEach(f => f()); unM = []; donors = []; meds = []; pharms = []; runLoaded = false; runExists = false; mcLoaded = false; mcExists = false;
   render();
   const m = month();
   if (!m) return;
@@ -628,6 +674,12 @@ function watchMonth() {
   }));
   if (adminMode) unM.push(db.collection('reserveRuns').doc(m).onSnapshot(sn => {
     runExists = sn.exists; runLoaded = true; maybeAuto();
+  }, () => {}));
+  // علامة أن أدوية هذا الشهر نُسخت (أو لم تلزم) فلا تُنسخ مرة ثانية ولو حُذفت
+  if (adminMode) unM.push(db.collection('reserveRuns').doc('medcopy_' + m).onSnapshot({ includeMetadataChanges: true }, sn => {
+    mcExists = sn.exists;
+    if (!sn.metadata?.fromCache) mcLoaded = true;
+    maybeCopyMeds();
   }, () => {}));
 }
 $('sm').onchange = () => { monthTouched = true; watchMonth(); };
@@ -660,6 +712,10 @@ function renderSurplus(named, general = 0) {
 let showAllBens = false;
 function renderBens() {
   const L = $('blist'); L.textContent = '';
+  const m = month(), note = mcNote && mcNote.m === m && allMeds && allMeds.some(x => x.month === m && x.copiedFrom) ? mcNote : null;
+  $('mcnote').hidden = !note;
+  if (note) $('mcnote').textContent = 'نُسخت إلى هذا الشهر أدوية شهر ' + monthLabel(note.prev) + ' (عددها ' + note.n + ') بحالة «لم يُشترَ». الأدوية ثابتة: عدّل فقط ما أخبرك المستفيد بتغييره.';
+  $('btnMedCopy').hidden = !(adminMode && allMeds && m && !isClosed(m) && !allMeds.some(x => x.month === m) && allMeds.some(x => x.month < m));
   const q = nameKey($('bq').value);
   $('btnBAll').hidden = !!q || !bens.length;
   $('btnBAll').textContent = showAllBens ? 'إخفاء القائمة' : 'عرض الكل';
@@ -1164,37 +1220,63 @@ function renderWallets() {
   const U = $('wl'); U.textContent = '';
   wallets.forEach(w => { const li = el('li'), b = el('bdi', w.number); b.dir = 'ltr'; li.append(w.name + ': ', b); U.appendChild(li); });
 }
-const wRow = (w = {}) => {
-  const r = el('div', undefined, 'wrow');
-  const n = el('input'); n.placeholder = 'اسم المحفظة'; n.value = w.name || ''; n.setAttribute('aria-label', 'اسم المحفظة');
-  const v = el('input'); v.placeholder = 'الرقم'; v.value = w.number || ''; v.dir = 'ltr'; v.inputMode = 'numeric'; v.setAttribute('aria-label', 'رقم المحفظة');
-  r.append(n, v, btn('حذف', () => r.remove(), 'ghost sm'));
-  return r;
-};
-const closeWEdit = () => { $('wedit').hidden = true; $('btnWEdit').hidden = false; };
-$('btnWEdit').onclick = () => {
-  $('wrows').textContent = ''; wallets.forEach(w => $('wrows').appendChild(wRow(w)));
-  $('werr').textContent = ''; $('wedit').hidden = false; $('btnWEdit').hidden = true;
-};
-$('btnWAdd').onclick = () => $('wrows').appendChild(wRow());
-$('btnWCancel').onclick = closeWEdit;
-$('btnWSave').onclick = () => {
-  const items = []; let bad = false;
-  $('wrows').querySelectorAll('.wrow').forEach(r => {
-    const [n, v] = r.querySelectorAll('input');
-    const name = n.value.trim(), number = v.value.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\s-]+/g, '');
-    if (!name && !number) return;
-    if (!name || !/^\+?\d{4,15}$/.test(number)) bad = true;
-    items.push({ name, number });
-  });
-  if (bad) { $('werr').textContent = 'اكتب اسم كل محفظة ورقمها (أرقام فقط).'; return; }
-  if (!items.length) { $('werr').textContent = 'أبقِ محفظة واحدة على الأقل.'; return; }
-  if (!confirm('حفظ أرقام التبرع الجديدة؟\n' + items.map(x => x.name + ': ' + x.number).join('\n'))) return;
-  wallets = items; renderWallets(); closeWEdit();
-  save(db.collection('settings').doc('wallets').set({ items, updatedAt: stamp() }));
-  toast('تم حفظ أرقام التبرع ✓');
-};
+/* محرر قائمة (اسم + رقم) للمشرف: أرقام التبرع (W) وأرقام واتساب (C). تُحفظ في settings/<doc> ويقرؤها الجميع */
+function listEditor(P, cfg) {
+  const p = P.toLowerCase(), E = $(p + 'edit'), R = $(p + 'rows'), ER = $(p + 'err'), B = $('btn' + P + 'Edit');
+  const row = (w = {}) => {
+    const r = el('div', undefined, 'wrow');
+    const n = el('input'); n.placeholder = cfg.nameHint; n.value = w.name || ''; n.setAttribute('aria-label', cfg.nameHint);
+    const v = el('input'); v.placeholder = 'الرقم'; v.value = w.number || ''; v.dir = 'ltr'; v.inputMode = 'numeric'; v.setAttribute('aria-label', cfg.numLabel);
+    r.append(n, v, btn('حذف', () => r.remove(), 'ghost sm'));
+    return r;
+  };
+  const close = () => { E.hidden = true; B.hidden = false; };
+  B.onclick = () => { R.textContent = ''; cfg.get().forEach(w => R.appendChild(row(w))); ER.textContent = ''; E.hidden = false; B.hidden = true; };
+  $('btn' + P + 'Add').onclick = () => R.appendChild(row());
+  $('btn' + P + 'Cancel').onclick = close;
+  $('btn' + P + 'Save').onclick = () => {
+    const items = []; let bad = false;
+    R.querySelectorAll('.wrow').forEach(r => {
+      const [n, v] = r.querySelectorAll('input');
+      const name = n.value.trim(), number = v.value.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\s-]+/g, '');
+      if (!name && !number) return;
+      if ((cfg.needName && !name) || !cfg.ok.test(number)) bad = true;
+      items.push({ name, number });
+    });
+    if (bad) { ER.textContent = cfg.badMsg; return; }
+    if (!items.length) { ER.textContent = cfg.emptyMsg; return; }
+    if (!confirm(cfg.confirm + '\n' + items.map(x => (x.name ? x.name + ': ' : '') + x.number).join('\n'))) return;
+    cfg.set(items); close();
+    save(db.collection('settings').doc(cfg.doc).set({ items, updatedAt: stamp() }));
+    toast(cfg.done);
+  };
+}
+listEditor('W', {
+  doc: 'wallets', get: () => wallets, set: v => { wallets = v; renderWallets(); }, needName: true, ok: /^\+?\d{4,15}$/,
+  nameHint: 'اسم المحفظة', numLabel: 'رقم المحفظة', badMsg: 'اكتب اسم كل محفظة ورقمها (أرقام فقط).', emptyMsg: 'أبقِ محفظة واحدة على الأقل.',
+  confirm: 'حفظ أرقام التبرع الجديدة؟', done: 'تم حفظ أرقام التبرع ✓'
+});
 renderWallets();
+
+/* أرقام واتساب للتواصل مع المشرفين (صفحة «عن اللجنة»): 8 أرقام محلية أو رقم دولي، والاسم اختياري */
+const CONTACTS0 = [{ name: '', number: '26468188' }, { name: '', number: '26432278' }];
+let contacts = CONTACTS0;
+const waNum = n => /^\d{8}$/.test(n) ? '222' + n : n.replace(/^\+|^00/, '');
+function renderContacts() {
+  const U = $('cl'); U.textContent = '';
+  contacts.forEach(c => {
+    const li = el('li'), a = el('a'), b = el('bdi', c.number); b.dir = 'ltr';
+    a.href = 'https://wa.me/' + encodeURIComponent(waNum(String(c.number))); a.target = '_blank'; a.rel = 'noopener'; a.appendChild(b);
+    if (c.name) li.append(c.name + ': ');
+    li.appendChild(a); U.appendChild(li);
+  });
+}
+listEditor('C', {
+  doc: 'contacts', get: () => contacts, set: v => { contacts = v; renderContacts(); }, needName: false, ok: /^(?:\d{8}|222\d{8}|\+\d{8,15}|00\d{8,15})$/,
+  nameHint: 'الاسم (اختياري)', numLabel: 'رقم واتساب', badMsg: 'اكتب رقم واتساب صحيحاً: 8 أرقام، أو رقماً دولياً يبدأ بـ + .', emptyMsg: 'أبقِ رقماً واحداً على الأقل.',
+  confirm: 'حفظ أرقام التواصل الجديدة؟', done: 'تم حفظ أرقام التواصل ✓'
+});
+renderContacts();
 
 /* نسخة احتياطية: ملف JSON كامل للاسترجاع، وملف Excel يُقرأ من اليمين. تُنشأ كلها في الهاتف */
 const crcT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
@@ -1289,6 +1371,72 @@ async function runBackup(kind) {
   } catch (e) { toast('تعذّرت النسخة الاحتياطية. حاول مرة أخرى.'); }
   b.disabled = false;
 }
+/* استرجاع المفقود من نسخة JSON: لا يُعدَّل ولا يُحذف ما هو موجود، ويُعاد فقط ما غاب عن التطبيق */
+const RS_COLS = ['donations', 'pharmacies', 'beneficiaries', 'medications', 'reserve', 'reserveRuns'];
+const RS_NAMES = { donations: 'تبرعات', pharmacies: 'صيدليات', beneficiaries: 'مستفيدون', medications: 'أدوية', reserve: 'أرصدة الاحتياطي', reserveRuns: 'سجلات الإغلاق وغيرها' };
+const RS_TS = ['createdAt', 'at', 'updatedAt'];
+const rsOk = id => typeof id === 'string' && id.length > 0 && id.length <= 200 && !id.includes('/') && id !== '.' && id !== '..' && !/^__.*__$/.test(id);
+function rsClean(x) {
+  const o = {};
+  for (const k in x) {
+    if (k === 'id' || !/^[A-Za-z][A-Za-z0-9_]{0,60}$/.test(k)) continue;
+    const v = x[k];
+    if (v === null || typeof v === 'boolean' || (typeof v === 'number' && isFinite(v))) { o[k] = v; continue; }
+    if (typeof v !== 'string') continue;
+    if (RS_TS.includes(k) && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) && !isNaN(Date.parse(v))) { o[k] = firebase.firestore.Timestamp.fromMillis(Date.parse(v)); continue; }
+    o[k] = v.slice(0, 2000);
+  }
+  return o;
+}
+const rsMsg = t => { $('rsmsg').textContent = t; };
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+async function runRestore(f) {
+  if (!navigator.onLine) { rsMsg('الاسترجاع يحتاج إلى إنترنت.'); return; }
+  let j;
+  try { j = JSON.parse(await f.text()); } catch (e) { rsMsg('الملف ليس نسخة صحيحة.'); return; }
+  const cols = j && j.app === 'lejna' && j.collections && typeof j.collections === 'object' ? j.collections : null;
+  if (!cols) { rsMsg('هذا الملف ليس نسخة احتياطية من التطبيق.'); return; }
+  rsMsg('جارٍ مقارنة الملف بالبيانات الحالية…');
+  const { out, cache } = await dumpAll();
+  if (cache) { rsMsg('تعذّرت قراءة البيانات الحالية من الخادم. أعد المحاولة بعد تحسّن الاتصال.'); return; }
+  const todo = {}; let total = 0, skipped = 0;
+  RS_COLS.forEach(n => {
+    const have = new Set(out[n].map(x => x.id)), seen = new Set();
+    todo[n] = (Array.isArray(cols[n]) ? cols[n] : []).filter(x => {
+      if (!x || typeof x !== 'object' || !rsOk(x.id)) { skipped++; return false; }
+      if (have.has(x.id) || seen.has(x.id)) return false;
+      seen.add(x.id); return true;
+    });
+    total += todo[n].length;
+  });
+  if (!total) { rsMsg('لا يوجد مفقود: كل ما في الملف موجود في التطبيق' + (skipped ? ' (تُجوهل ' + skipped + ' من السجلات غير الصالحة).' : '.')); return; }
+  const day = typeof j.exportedAt === 'string' ? j.exportedAt.slice(0, 10) : '';
+  const lines = RS_COLS.filter(n => todo[n].length).map(n => '• ' + RS_NAMES[n] + ': ' + todo[n].length);
+  if (!confirm('استرجاع المفقود من نسخة ' + (day || 'غير مؤرخة') + (j.fromCache ? ' (حُفظت دون اتصال وقد تكون ناقصة)' : '') + ':\n' + lines.join('\n') + '\n\nلا يُعدَّل ولا يُحذف أي شيء موجود، والأرصدة المسترجعة تعود كما كانت يوم النسخة. متابعة؟')) { rsMsg(''); return; }
+  let done = 0;
+  rsMsg('جارٍ الاسترجاع… 0 من ' + total);
+  for (const n of RS_COLS) {
+    const items = todo[n];
+    for (let i = 0; i < items.length; i += 400) {
+      const b = db.batch(), part = items.slice(i, i + 400);
+      part.forEach(x => b.set(db.collection(n).doc(x.id), rsClean(x)));
+      await withTimeout(b.commit(), 30000);
+      done += part.length;
+      rsMsg('جارٍ الاسترجاع… ' + done + ' من ' + total);
+    }
+  }
+  rsMsg('تم استرجاع ' + total + ' من السجلات ✓');
+  toast('تم الاسترجاع ✓');
+}
+$('btnRestore').onclick = () => { if (adminMode) { rsMsg(''); $('rsFile').click(); } };
+$('rsFile').onchange = async () => {
+  const f = $('rsFile').files[0]; $('rsFile').value = '';
+  if (!f || !adminMode) return;
+  const B = $('btnRestore'); B.disabled = true;
+  try { await runRestore(f); }
+  catch (e) { rsMsg(e && e.code === 'permission-denied' ? 'لا صلاحية للاسترجاع.' : 'تعذّر إكمال الاسترجاع. تحقق من الاتصال وأعد المحاولة: ما استُرجع لا يتكرر.'); }
+  finally { B.disabled = false; }
+};
 $('btnBkJson').onclick = () => runBackup('json');
 $('btnBkXlsx').onclick = () => runBackup('xlsx');
 bkInfo();
@@ -1466,6 +1614,51 @@ $('btnDelAll').onclick = async () => {
 };
 
 /* الاحتياطي */
+/* الأدوية ثابتة لا تتغير إلا إذا أخبر المستفيد: أول مرة يُفتح فيها الشهر النشط تُنسخ إليه أدوية آخر شهر سابق
+   بحالة «لم يُشترَ»، ويعدّل المشرف ما تغيّر. معرّف النسخة ثابت فلا تتكرر لو فُتح من هاتفين، والعلامة تمنع النسخ ثانية */
+const monthLabel = m => (MONTHS[parseInt(m.slice(5, 7), 10) - 1] || m) + ' ' + m.slice(0, 4);
+const medRoot = id => id.replace(/^cp_\d{4}-\d{2}_/, '');
+function maybeCopyMeds() {
+  if (!navigator.onLine || !adminMode || copyingMeds || !medSynced || !mcLoaded || mcExists || !mstLoaded || !allMeds) return;
+  const m = month();
+  if (!m || m !== activeMonth() || isClosed(m)) return;
+  copyMeds(m, true);
+}
+async function copyMeds(m, auto) {
+  if (copyingMeds || !allMeds) return;
+  copyingMeds = true;
+  try {
+    const ids = new Set((await db.collection('beneficiaries').get()).docs.map(d => d.id)); // من حذف مستفيداً لا تُنسخ أدويته
+    const marker = db.collection('reserveRuns').doc('medcopy_' + m);
+    if (allMeds.some(x => x.month === m)) {
+      if (auto) { mcExists = true; save(marker.set({ kind: 'medcopy', month: m, count: 0, at: stamp() })); }
+      else toast('هذا الشهر فيه أدوية بالفعل.');
+      return;
+    }
+    const prev = allMeds.filter(x => x.month < m && ids.has(x.beneficiaryId)).map(x => x.month).sort().pop();
+    if (!prev) { if (!auto) toast('لا توجد أدوية في شهر سابق لنسخها.'); return; }
+    const src = allMeds.filter(x => x.month === prev && ids.has(x.beneficiaryId));
+    mcExists = true;
+    for (let i = 0; i < src.length; i += 400) {
+      const b = db.batch();
+      src.slice(i, i + 400).forEach(x => b.set(db.collection('medications').doc('cp_' + m + '_' + medRoot(x.id)), {
+        beneficiaryId: x.beneficiaryId, month: m, drugName: x.drugName, qty: has(x.qty) ? x.qty : null, price: has(x.price) ? x.price : null,
+        status: 'pending', copiedFrom: prev, createdAt: x.createdAt || stamp()
+      }));
+      save(b.commit());
+    }
+    save(marker.set({ kind: 'medcopy', month: m, count: src.length, from: prev, at: stamp() }));
+    mcNote = { m, n: src.length, prev };
+    renderBens();
+  } catch (e) {
+    if (!auto) toast('تعذّر نسخ الأدوية.');
+  } finally { copyingMeds = false; }
+}
+$('btnMedCopy').onclick = () => {
+  const m = month();
+  if (confirm('نسخ أدوية آخر شهر سابق إلى شهر ' + monthLabel(m) + ' بحالة «لم يُشترَ»؟')) copyMeds(m, false);
+};
+
 function maybeAuto() {
   // التطبيق التلقائي مع الإنترنت فقط، حتى لا يعمل على بيانات قديمة. دون إنترنت يُطبَّق بالزر
   if (!navigator.onLine || !donSynced) return;
