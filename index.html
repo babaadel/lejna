@@ -29,6 +29,13 @@ button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px soli
 .acts{display:flex;gap:6px;flex-wrap:wrap}
 .srow{padding:8px 0;border-top:1px solid var(--line)}
 .srow:first-of-type{border-top:0}
+.mname{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+button.st{padding:0 8px;font-size:1.1rem;line-height:1.6;min-width:0}
+.chip{display:inline-block;white-space:nowrap;margin-inline-end:12px}
+tr.m-bought td{background:rgba(14,107,92,.12)}
+tr.m-missing td{background:rgba(179,38,30,.12)}
+tr.m-missing .mname span{text-decoration:line-through;text-decoration-thickness:1px}
+.mhint{display:block;color:var(--mute);margin-bottom:8px}
 .srow.sub{padding:5px 14px 5px 0;border-top:0;font-size:.9rem;color:var(--mute)}
 .err{color:var(--bad);min-height:1.6em;margin:8px 0 0}
 .empty{color:var(--mute);text-align:center;padding:12px}
@@ -323,6 +330,8 @@ tr{break-inside:avoid}
   <p class="sum" id="dmonth"></p>
   <div class="box">
     <h2>الأدوية</h2>
+    <p class="sum" id="mstat"></p>
+    <small class="mhint">اضغط الرمز بجانب الدواء لتغيير حالته: ⏳ لم يُشترَ، ثم ✅ اشتُري، ثم ❌ لم يوجد. هذه الحالة للمتابعة فقط ولا تغيّر الحساب.</small>
     <div class="tw"><table>
       <thead><tr><th>الدواء</th><th>الكمية</th><th>السعر</th><th>المجموع</th><th></th></tr></thead>
       <tbody id="mtb"></tbody>
@@ -372,6 +381,11 @@ const fmt = n => Number(n || 0).toLocaleString('en');
 const stamp = () => firebase.firestore.FieldValue.serverTimestamp();
 const lineTotal = m => (Number(m.qty) || 0) * (Number(m.price) || 0);
 const sumMeds = a => a.reduce((t, x) => t + lineTotal(x), 0);
+/* حالة الدواء للمتابعة فقط: لا تدخل في أي حساب */
+const MSTAT = { pending: { i: '⏳', t: 'لم يُشترَ' }, bought: { i: '✅', t: 'اشتُري' }, missing: { i: '❌', t: 'لم يوجد' } };
+const MNEXT = { pending: 'bought', bought: 'missing', missing: 'pending' };
+const medSt = m => (MSTAT[m.status] ? m.status : 'pending');
+const medCounts = a => { const c = { pending: 0, bought: 0, missing: 0 }; a.forEach(m => c[medSt(m)]++); return c; };
 const month = () => $('sm').value;
 let bens = [], donors = [], meds = [], pharms = [], reserve = [], runExists = false, runLoaded = false, applying = false, cur = null, unsub = [], unM = [];
 /* إغلاق الشهر: حالة كل شهر في reserveRuns/close_YYYY-MM (للمشرف وحده): true مغلق، false أُعيد فتحه،
@@ -673,7 +687,9 @@ function render() {
   bens.forEach(b => {
     const mine = meds.filter(x => x.beneficiaryId === b.id);
     const info = el('div');
-    info.append(el('b', b.name), el('small', [b.notes, mine.length ? mine.length + ' دواء - ' + fmt(sumMeds(mine)) : 'لا أدوية هذا الشهر'].filter(Boolean).join(' - ')));
+    const mc = medCounts(mine);
+    const mcTxt = ['bought', 'missing', 'pending'].filter(k => mc[k]).map(k => MSTAT[k].i + mc[k]).join(' ');
+    info.append(el('b', b.name), el('small', [b.notes, mine.length ? mine.length + ' دواء - ' + fmt(sumMeds(mine)) + ' - ' + mcTxt : 'لا أدوية هذا الشهر'].filter(Boolean).join(' - ')));
     const acts = el('div', undefined, 'acts');
     acts.append(btn('فتح', () => openDetail(b.id), 'sm'), btn('تعديل', () => edit(b.ref, b, BF), 'ghost sm edit-only'),
       btn('حذف', () => { if (confirm('حذف ' + b.name + '؟')) save(b.ref.delete()); }, 'ghost sm edit-only'));
@@ -701,10 +717,21 @@ function renderDetail() {
   $('dmonth').textContent = 'الشهر: ' + month();
   const mine = meds.filter(x => x.beneficiaryId === cur);
   const T = $('mtb'); T.textContent = '';
-  mine.forEach(m => T.appendChild(tr(
-    td(m.drugName), td(String(m.qty), 'num'), td(fmt(m.price), 'num'), td(fmt(lineTotal(m)), 'num'),
-    td(actCell(btn('تعديل', () => edit(m.ref, m, MF)), btn('حذف', () => { if (confirm('حذف ' + m.drugName + '؟')) save(m.ref.delete()); })))
-  )));
+  mine.forEach(m => {
+    const st = medSt(m);
+    const sb = btn(MSTAT[st].i, () => save(m.ref.update({ status: MNEXT[st] })), 'ghost sm st');
+    sb.setAttribute('aria-label', 'حالة الدواء: ' + MSTAT[st].t + '. اضغط لتغييرها');
+    const nm = el('div', undefined, 'mname'); nm.append(sb, el('span', m.drugName));
+    const row = tr(
+      td(nm), td(String(m.qty), 'num'), td(fmt(m.price), 'num'), td(fmt(lineTotal(m)), 'num'),
+      td(actCell(btn('تعديل', () => edit(m.ref, m, MF)), btn('حذف', () => { if (confirm('حذف ' + m.drugName + '؟')) save(m.ref.delete()); })))
+    );
+    row.className = 'm-' + st;
+    T.appendChild(row);
+  });
+  const mc = medCounts(mine);
+  const ms = $('mstat'); ms.textContent = '';
+  if (mine.length) ['bought', 'missing', 'pending'].forEach(k => ms.appendChild(el('span', MSTAT[k].i + ' ' + MSTAT[k].t + ' ' + mc[k], 'chip')));
   if (!mine.length) T.appendChild(tr(td('لا توجد أدوية لهذا الشهر.')));
   $('mtot').textContent = fmt(sumMeds(mine));
 }
