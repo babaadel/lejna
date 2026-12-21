@@ -35,6 +35,7 @@ button.st{padding:0 8px;font-size:1.1rem;line-height:1.6;min-width:0}
 tr.m-bought td{background:rgba(14,107,92,.12)}
 tr.m-missing td{background:rgba(179,38,30,.12)}
 tr.m-missing .mname span{text-decoration:line-through;text-decoration-thickness:1px}
+.wrow{display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-bottom:6px}
 .mhint{display:block;color:var(--mute);margin-bottom:8px}
 .btab td b,.btab td small{display:block}
 .btab td small{color:var(--mute)}
@@ -164,11 +165,19 @@ tr{break-inside:avoid}
   <div class="box">
     <h2>شاركنا الخير</h2>
     <p>كل مبلغ، مهما قلّ، له أثر في الخير. يمكنك التبرع عبر:</p>
-    <ul>
-      <li>بنكيلي: <bdi dir="ltr">38033220</bdi></li>
-      <li>السداد: <bdi dir="ltr">38033220</bdi></li>
-      <li>مصرفي: <bdi dir="ltr">26432278</bdi></li>
-    </ul>
+    <ul id="wl"></ul>
+    <div class="admin-only">
+      <button class="ghost sm" id="btnWEdit">تعديل أرقام التبرع</button>
+      <div id="wedit" hidden>
+        <div id="wrows"></div>
+        <p class="err" id="werr"></p>
+        <div class="acts">
+          <button class="ghost sm" id="btnWAdd">إضافة محفظة</button>
+          <button class="sm" id="btnWSave">حفظ</button>
+          <button class="ghost sm" id="btnWCancel">إلغاء</button>
+        </div>
+      </div>
+    </div>
     <p>للتواصل مع المشرفين عبر واتساب:</p>
     <ul>
       <li><a href="https://wa.me/22226468188" target="_blank" rel="noopener"><bdi dir="ltr">26468188</bdi></a></li>
@@ -588,6 +597,12 @@ async function start(user) {
     mstate = {};
     s.docs.forEach(d => { if (d.id.startsWith('close_')) mstate[d.id.slice(6)] = d.data().closed === true; });
     render();
+  }, () => {}));
+  // أرقام التبرع: يقرؤها الجميع من settings/wallets، وإن غابت أو مُنعت القراءة بقيت القيم الافتراضية
+  unsub.push(db.collection('settings').doc('wallets').onSnapshot(sn => {
+    const x = sn.exists ? sn.data() : null;
+    wallets = x && Array.isArray(x.items) && x.items.length ? x.items : WALLETS0;
+    renderWallets();
   }, () => {}));
   watchMonth();
   useShared();
@@ -1141,6 +1156,45 @@ $('btnYear').onclick = () => { const y = ($('rfrom').value || month()).slice(0, 
 $('btnOne').onclick = () => setRange(month(), month());
 $('btnRBack').onclick = () => { $('report').hidden = true; $('app').hidden = false; };
 $('btnPrint').onclick = () => window.print();
+
+/* أرقام التبرع (بنكيلي وغيرها): يعدّلها المشرف من صفحة «عن اللجنة» */
+const WALLETS0 = [{ name: 'بنكيلي', number: '38033220' }, { name: 'السداد', number: '38033220' }, { name: 'مصرفي', number: '26432278' }];
+let wallets = WALLETS0;
+function renderWallets() {
+  const U = $('wl'); U.textContent = '';
+  wallets.forEach(w => { const li = el('li'), b = el('bdi', w.number); b.dir = 'ltr'; li.append(w.name + ': ', b); U.appendChild(li); });
+}
+const wRow = (w = {}) => {
+  const r = el('div', undefined, 'wrow');
+  const n = el('input'); n.placeholder = 'اسم المحفظة'; n.value = w.name || ''; n.setAttribute('aria-label', 'اسم المحفظة');
+  const v = el('input'); v.placeholder = 'الرقم'; v.value = w.number || ''; v.dir = 'ltr'; v.inputMode = 'numeric'; v.setAttribute('aria-label', 'رقم المحفظة');
+  r.append(n, v, btn('حذف', () => r.remove(), 'ghost sm'));
+  return r;
+};
+const closeWEdit = () => { $('wedit').hidden = true; $('btnWEdit').hidden = false; };
+$('btnWEdit').onclick = () => {
+  $('wrows').textContent = ''; wallets.forEach(w => $('wrows').appendChild(wRow(w)));
+  $('werr').textContent = ''; $('wedit').hidden = false; $('btnWEdit').hidden = true;
+};
+$('btnWAdd').onclick = () => $('wrows').appendChild(wRow());
+$('btnWCancel').onclick = closeWEdit;
+$('btnWSave').onclick = () => {
+  const items = []; let bad = false;
+  $('wrows').querySelectorAll('.wrow').forEach(r => {
+    const [n, v] = r.querySelectorAll('input');
+    const name = n.value.trim(), number = v.value.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[\s-]+/g, '');
+    if (!name && !number) return;
+    if (!name || !/^\+?\d{4,15}$/.test(number)) bad = true;
+    items.push({ name, number });
+  });
+  if (bad) { $('werr').textContent = 'اكتب اسم كل محفظة ورقمها (أرقام فقط).'; return; }
+  if (!items.length) { $('werr').textContent = 'أبقِ محفظة واحدة على الأقل.'; return; }
+  if (!confirm('حفظ أرقام التبرع الجديدة؟\n' + items.map(x => x.name + ': ' + x.number).join('\n'))) return;
+  wallets = items; renderWallets(); closeWEdit();
+  save(db.collection('settings').doc('wallets').set({ items, updatedAt: stamp() }));
+  toast('تم حفظ أرقام التبرع ✓');
+};
+renderWallets();
 
 /* نسخة احتياطية: ملف JSON كامل للاسترجاع، وملف Excel يُقرأ من اليمين. تُنشأ كلها في الهاتف */
 const crcT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
