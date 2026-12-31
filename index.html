@@ -775,7 +775,7 @@ function pendingList(m) {
     if (!c || d.month > c.month || (d.month === c.month && t > c.t)) last.set(k, { k, name: d.name, amount: Number(d.amount) || 0, month: d.month, t });
   });
   const here = new Set(donors.map(d => nameKey(d.name)));
-  return [...last.values()].filter(x => !here.has(x.k) && !(hiddenRoster.has(x.k) && x.month <= hiddenRoster.get(x.k))).sort(byName);
+  return [...last.values()].filter(x => !here.has(x.k) && !hiddenRoster.has(x.k)).sort(byName);
 }
 function renderPending() {
   const box = $('plist'), m = month();
@@ -802,7 +802,7 @@ function markPaid(p) {
   toast('تمت إضافة ' + p.name + ' ✓');
 }
 function dropName(p) {
-  if (!confirm('حذف ' + p.name + ' من قائمة «لم يتبرعوا بعد»؟\nلا يُحذف شيء من الأشهر السابقة، ويعود إلى القائمة إن تبرع من جديد.')) return;
+  if (!confirm('حذف ' + p.name + ' من قائمة «لم يتبرعوا بعد»؟\nيبقى محذوفاً منها، ولا يُحذف شيء من الأشهر السابقة.')) return;
   hiddenRoster.set(p.k, p.month);
   renderPending();
   save(db.collection('settings').doc('roster').set({ items: [...hiddenRoster].map(([k, m]) => ({ k, m })), updatedAt: stamp() }));
