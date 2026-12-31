@@ -319,6 +319,19 @@ tr{break-inside:avoid}
     <button class="ghost" id="btnReopen" hidden>إعادة فتح الشهر للتعديل</button>
   </div>
   <div class="box admin-only">
+    <h2>نقل شهر إلى شهر آخر</h2>
+    <small class="mhint">ينقل التبرعات والصيدليات والأدوية وسجل الإغلاق من الشهر الأول إلى الثاني. الشهر الثاني يجب أن يكون فارغاً. مبلغ الاحتياطي يبقى كما هو، وأي فرق يظهر تسوية باسم «تسوية نقل الأشهر» في قسم الاحتياطي. خذ نسخة كاملة قبل النقل.</small>
+    <label for="mvFrom">من شهر</label>
+    <input id="mvFrom" type="month" dir="ltr">
+    <label for="mvTo">إلى شهر</label>
+    <input id="mvTo" type="month" dir="ltr">
+    <p class="err" id="mvmsg"></p>
+    <div class="acts">
+      <button class="ghost" id="btnMvPrev">معاينة</button>
+      <button id="btnMvGo" hidden>تنفيذ النقل</button>
+    </div>
+  </div>
+  <div class="box admin-only">
     <h2>نسخة احتياطية</h2>
     <p class="mhint" id="bkinfo" style="margin:0 0 8px"></p>
     <div class="acts">
@@ -1941,6 +1954,82 @@ $('btnResUndo').onclick = async () => {
     toast(n ? 'تم التراجع عن ' + n + ' متبرع من الاحتياطي' : 'لا يوجد ما يُتراجع عنه');
   } catch (e) { alert('تعذّر التراجع. تحقق من الاتصال.'); }
 };
+
+/* نقل شهر إلى شهر آخر (للمشرف). ينقل ما ليس من الاحتياطي، والاحتياطي المحسوب من الأشهر المغلقة يبقى كما هو بتسوية ظاهرة */
+const mvState = { ok: false, from: null, to: null, busy: false };
+const netOf = (dons, phs) => {
+  const n = {};
+  dons.forEach(x => { n[x.month] = (n[x.month] || 0) + (Number(x.amount) || 0); });
+  phs.forEach(x => { n[x.month] = (n[x.month] || 0) - (Number(x.amount) || 0); });
+  return n;
+};
+const sumCounted = (n, fn) => Object.keys(n).filter(fn).reduce((t, m) => t + n[m], 0);
+async function mvFetch(m) {
+  const [dn, ph, md, cl, run] = await Promise.all([
+    db.collection('donations').where('month', '==', m).get(),
+    db.collection('pharmacies').where('month', '==', m).get(),
+    db.collection('medications').where('month', '==', m).get(),
+    db.collection('reserveRuns').doc('close_' + m).get(),
+    db.collection('reserveRuns').doc(m).get()]);
+  return { don: dn.docs.filter(d => !d.data().reserveId), ph: ph.docs, md: md.docs, cl: cl.exists ? cl.data() : null, run: run.exists };
+}
+function mvPlan(from, to, cl) {
+  const dA = allDon.map(x => (!x.reserveId && x.month === from) ? { ...x, month: to } : x);
+  const pA = allPh.map(x => x.month === from ? { ...x, month: to } : x);
+  const mst = { ...mstate };
+  if (cl) { delete mst[from]; mst[to] = cl.closed === true; }
+  const cAfter = m => mst[m] === undefined ? m < calNow() : mst[m];
+  const before = sumCounted(netOf(allDon, allPh), counted), after = sumCounted(netOf(dA, pA), cAfter);
+  return { before, after, delta: before - after };
+}
+async function mvPreview() {
+  const from = $('mvFrom').value, to = $('mvTo').value, M = $('mvmsg');
+  M.className = 'err'; M.textContent = ''; $('btnMvGo').hidden = true; mvState.ok = false;
+  if (!/^\d{4}-\d{2}$/.test(from) || !/^\d{4}-\d{2}$/.test(to)) { M.textContent = 'اختر الشهرين.'; return; }
+  if (from === to) { M.textContent = 'الشهران متطابقان.'; return; }
+  if (!allDon || !allPh) { M.textContent = 'انتظر تحميل البيانات.'; return; }
+  try {
+    const f = await mvFetch(from), t = await mvFetch(to);
+    if (t.don.length || t.ph.length || t.md.length || t.cl) { M.textContent = 'شهر ' + monthLabel(to) + ' فيه بيانات. انقلها أو احذفها أولاً.'; return; }
+    if (!f.don.length && !f.ph.length && !f.md.length && !f.cl) { M.textContent = 'لا شيء في ' + monthLabel(from) + ' لينتقل.'; return; }
+    const P = mvPlan(from, to, f.cl), sum = f.don.reduce((x, d) => x + (Number(d.data().amount) || 0), 0);
+    mvState.ok = true; mvState.from = from; mvState.to = to;
+    M.className = 'ok';
+    M.textContent = 'سينتقل من ' + monthLabel(from) + ' إلى ' + monthLabel(to) + ': ' + f.don.length + ' تبرع (' + fmt(sum) + ')، ' + f.ph.length + ' صيدلية، ' + f.md.length + ' دواء' + (f.cl ? '، وسجل الإغلاق' : '') +
+      '. الاحتياطي قبل النقل: ' + fmt(P.before) + '، بعده: ' + fmt(P.after) + '، فتُضاف تسوية: ' + fmt(P.delta) + '.';
+    $('btnMvGo').hidden = false;
+  } catch (e) { M.className = 'err'; M.textContent = 'تعذّرت المعاينة. تحقق من الاتصال.'; }
+}
+async function mvRun() {
+  if (!mvState.ok || mvState.busy) return;
+  const { from, to } = mvState, M = $('mvmsg');
+  mvState.busy = true; $('btnMvGo').disabled = true;
+  try {
+    const f = await mvFetch(from), t = await mvFetch(to);
+    if (t.don.length || t.ph.length || t.md.length || t.cl) { M.className = 'err'; M.textContent = 'شهر ' + monthLabel(to) + ' لم يعد فارغاً. أعد المعاينة.'; return; }
+    const P = mvPlan(from, to, f.cl);
+    if (!confirm('نقل ' + monthLabel(from) + ' إلى ' + monthLabel(to) + '؟\nلن يتغير مبلغ الاحتياطي، وتُضاف تسوية بقيمة ' + fmt(P.delta) + ' إن لزم.\nهل أخذت نسخة كاملة؟')) return;
+    const items = [];
+    f.don.forEach(d => items.push(['donations', d])); f.ph.forEach(d => items.push(['pharmacies', d])); f.md.forEach(d => items.push(['medications', d]));
+    for (let i = 0; i < items.length; i += 200) {
+      const b = db.batch();
+      items.slice(i, i + 200).forEach(([c, d]) => { b.set(db.collection(c).doc(), { ...d.data(), month: to }); b.delete(d.ref); });
+      await b.commit();
+    }
+    const b = db.batch();
+    if (f.cl) { b.set(db.collection('reserveRuns').doc('close_' + to), { ...f.cl, month: to }); b.delete(db.collection('reserveRuns').doc('close_' + from)); }
+    if (f.run && !t.run) b.set(db.collection('reserveRuns').doc(to), { month: to, count: 0, moved: true, at: stamp() }); // يمنع خصماً ثانياً من الاحتياطي
+    if (P.delta) b.set(db.collection('reserve').doc(), { name: 'تسوية نقل الأشهر', note: 'تسوية نقل ' + from + ' إلى ' + to, general: true, balance: P.delta, deposited: P.delta, monthly: 0, lastMonth: null, createdAt: stamp() });
+    await b.commit();
+    bulkSet(bulkLog().map(x => x.m === from ? { ...x, m: to } : x));
+    M.className = 'ok'; M.textContent = 'تم نقل ' + monthLabel(from) + ' إلى ' + monthLabel(to) + ' ✓';
+    mvState.ok = false; $('btnMvGo').hidden = true; $('mvFrom').value = ''; $('mvTo').value = '';
+    toast('تم النقل ✓');
+  } catch (e) { M.className = 'err'; M.textContent = 'تعذّر إكمال النقل. لا تعِد المحاولة قبل أن تراجع الشهرين، فقد يكون بعضه انتقل.'; }
+  finally { mvState.busy = false; $('btnMvGo').disabled = false; }
+}
+$('btnMvPrev').onclick = mvPreview;
+$('btnMvGo').onclick = mvRun;
 
 $('btnClose').onclick = () => {
   const m = month();
