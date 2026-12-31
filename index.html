@@ -222,6 +222,7 @@ tr{break-inside:avoid}
     <details class="edit-only">
       <summary>إضافة عدة متبرعين دفعة واحدة</summary>
       <label for="bulk">الصق القائمة: في كل سطر الاسم ثم المبلغ</label>
+      <small class="mhint" style="margin:0 0 6px">يُفهم عنوان الشهر في أول اللائحة (مثل «ديسمبر 2026» أو «شهر 12») ولا يُعدّ متبرعاً، ويذهب كل قسم إلى شهره.</small>
       <textarea id="bulk" rows="8" placeholder="أحمد 1000&#10;محمد 2000"></textarea>
       <p class="err" id="bmsg"></p>
       <button id="btnBulk">إضافة القائمة</button>
@@ -1485,17 +1486,75 @@ function parseLine(raw) {
   if (nums.length === 1 && !(head && tail)) pairs = [[head || tail, nums[0]]];
   else if (nums.length > 1 && head && !tail) pairs = nums.map((n, i) => [texts[i], n]); // الاسم ثم المبلغ
   else if (nums.length > 1 && !head && tail) pairs = nums.map((n, i) => [texts[i + 1], n]); // المبلغ ثم الاسم
+  if (pairs && pairs.length && pairs.every(([name]) => NOT_DONOR.test(name))) return []; // سطر المجموع: يُهمل ولا يبقى في المربع
   if (!pairs || !pairs.every(([name, n]) => /\p{L}/u.test(name) && n > 0 && !NOT_DONOR.test(name))) return null;
   return pairs.map(([name, amount]) => ({ name, amount }));
 }
-function parseDonors(text) {
-  const ok = [], bad = [];
+/* عناوين الأشهر داخل اللائحة الملصوقة («شهر ديسمبر 2026» و«تبرعات ديسمبر» و«شهر 12» و«12/2026»): لا تُعدّ متبرعين،
+   وتقسم اللائحة إلى أقسام، فيذهب كل قسم إلى شهره، وما لا عنوان له يذهب إلى الشهر المحدد */
+const nz = t => String(t || '').replace(HIDDEN, ' ').normalize('NFD')
+  .replace(/[٠-٩۰-۹]/g, d => d.charCodeAt(0) & 15)
+  .replace(/[\u0300-\u036f\u0640\u064b-\u065f\u0670]/g, '').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+  .toLowerCase().replace(/\s+/g, ' ');
+const MON_LIST = [
+  [1, 'يناير', 'جانفي', 'كانون الثاني', 'كانون ثاني', 'janvier', 'january'],
+  [2, 'فبراير', 'فيفري', 'شباط', 'février', 'february'],
+  [3, 'مارس', 'آذار', 'mars', 'march'],
+  [4, 'أبريل', 'ابريل', 'أفريل', 'نيسان', 'avril', 'april'],
+  [5, 'ماي', 'مايو', 'أيار', 'mai', 'may'],
+  [6, 'يونيو', 'يونيه', 'جوان', 'حزيران', 'juin', 'june'],
+  [7, 'يوليو', 'يوليوز', 'جويلية', 'تموز', 'juillet', 'july'],
+  [8, 'أغسطس', 'أغشت', 'غشت', 'شهر آب', 'août', 'august'],
+  [9, 'سبتمبر', 'شتنبر', 'شتمبر', 'سبتنبر', 'أيلول', 'septembre', 'september'],
+  [10, 'أكتوبر', 'تشرين الأول', 'تشرين أول', 'octobre', 'october'],
+  [11, 'نوفمبر', 'نونبر', 'نوفنبر', 'تشرين الثاني', 'تشرين ثاني', 'novembre', 'november'],
+  [12, 'ديسمبر', 'دجمبر', 'دجنبر', 'ديسنبر', 'كانون الأول', 'كانون أول', 'décembre', 'december']
+];
+const MON_N = {}, MON_NAMES = [];
+MON_LIST.forEach(([n, ...names]) => names.forEach(x => { const k = nz(x); MON_N[k] = n; MON_NAMES.push(k); }));
+MONTHS.forEach((x, i) => { const k = nz(x); if (!MON_N[k]) { MON_N[k] = i + 1; MON_NAMES.push(k); } }); // أسماء الأشهر كما يكتبها التطبيق (دجمبر وغيرها)
+const MON_RE = new RegExp('(?<![\\p{L}\\p{N}])(?:ال|ل|ب|و)?(' + MON_NAMES.sort((x, y) => y.length - x.length).join('|') + ')(?![\\p{L}\\p{N}])', 'gu');
+const HIJ_RE = new RegExp('(?<![\\p{L}\\p{N}])(?:شهر|الشهر|لشهر) (?:' + ['محرم', 'صفر', 'ربيع الأول', 'ربيع الثاني', 'ربيع الآخر', 'جمادى الأولى', 'جمادى الآخرة', 'جمادى الثانية', 'رجب', 'شعبان', 'رمضان', 'شوال', 'ذو القعدة', 'ذي القعدة', 'ذو الحجة', 'ذي الحجة'].map(nz).join('|') + ')(?![\\p{L}\\p{N}])', 'gu');
+const FILL = new Set(['شهر', 'الشهر', 'لشهر', 'للشهر', 'بشهر', 'تبرعات', 'التبرعات', 'تبرع', 'قائمة', 'القائمة', 'لائحة', 'اللائحة', 'المتبرعين', 'متبرعي', 'المحسنين', 'الخير',
+  'لجنة', 'اللجنة', 'الأدوية', 'المزمنة', 'عام', 'سنة', 'لسنة', 'لعام', 'من', 'في', 'عن', 'على', 'إلى', 'حساب', 'كشف', 'ملخص', 'تقرير', 'مساهمات', 'الأسماء', 'أسماء', 'هذا', 'ل', 'و'].map(nz));
+function monthHeader(raw) {
+  let t = nz(raw), mon = null, yr = null, hij = false, tok = false, hy = false;
+  t = t.replace(HIJ_RE, () => { hij = tok = true; return ' @ '; });
+  t = t.replace(MON_RE, (_, nm) => { if (mon === null) mon = MON_N[nm]; tok = true; return ' @ '; });
+  t = t.replace(/(?<!\d)(\d{1,2})\s*[\/.\-]\s*(20[2-9]\d)(?!\d)|(?<!\d)(20[2-9]\d)\s*[\/.\-]\s*(\d{1,2})(?!\d)/g, (all, a, b, c, d) => {
+    const n = +(a || d); if (n < 1 || n > 12) return all;
+    if (mon === null) mon = n; yr = +(b || c); tok = true; return ' @ ';
+  });
+  t = t.replace(/(?<![\p{L}\d])(?:شهر|الشهر|لشهر|للشهر|بشهر) ?(\d{1,2})(?!\d)/gu, (all, n) => { n = +n; if (n < 1 || n > 12) return all; if (mon === null) mon = n; tok = true; return ' @ '; });
+  t = t.replace(/(?<!\d)(20[2-9]\d)(?!\d)/g, (_, y) => { yr = yr || +y; return ' '; });
+  if (hij) t = t.replace(/(?<!\d)1[34]\d\d(?!\d)/g, () => { hy = true; return ' '; }); // سنة هجرية بعد «شهر رمضان» مثلاً
+  if (!tok) return null;
+  const rest = t.replace(/@/g, ' ');
+  if (/\d/.test(rest)) return null;
+  const other = rest.split(/[^\p{L}]+/u).filter(w => w && !FILL.has(w));
+  if (other.length > (yr || hy ? 2 : 0)) return null;
+  return { mon: hij || hy ? null : mon, yr: hij || hy ? null : yr };
+}
+// الشهر من العنوان: بالسنة إن ذُكرت، وإلا أقرب سنة إلى الشهر المحدد
+function resolveYm(mn, yr, sel) {
+  if (!mn) return null;
+  const pad = String(mn).padStart(2, '0');
+  if (yr) return yr + '-' + pad;
+  const y = +sel.slice(0, 4), sm = y * 12 + (+sel.slice(5, 7) - 1);
+  const best = [y - 1, y, y + 1].map(v => ({ v, d: Math.abs(v * 12 + mn - 1 - sm) })).sort((p, q) => p.d - q.d)[0];
+  return best.v + '-' + pad;
+}
+function parseDonors(text, sel = month()) {
+  const ok = [], bad = [], secs = [{ ym: null, head: '', rows: [], bad: [] }];
+  let cur = secs[0], heads = 0;
   text.split(/\r?\n/).forEach(raw => {
     if (!raw.replace(HIDDEN, '').trim()) return;
+    const h = monthHeader(raw);
+    if (h) { heads++; secs.push(cur = { ym: resolveYm(h.mon, h.yr, sel), head: raw.trim(), rows: [], bad: [] }); return; }
     const found = parseLine(raw);
-    if (found) ok.push(...found); else bad.push(raw.trim());
+    if (found) { ok.push(...found); cur.rows.push(...found); } else { bad.push(raw.trim()); cur.bad.push(raw.trim()); }
   });
-  return { ok, bad };
+  return { ok, bad, secs, heads };
 }
 
 /* التراجع عن اللصق الجماعي: لكل دفعة رقم يُحفظ مع كل متبرع فيها، وسجل الدفعات في هذا الجهاز */
@@ -1517,7 +1576,7 @@ $('btnUndoBulk').onclick = async () => {
       .sort((a, b) => (a.createdAt?.seconds || 1e12) - (b.createdAt?.seconds || 1e12));
     if (!docs.length) { bulkSet(l.slice(0, -1)); showUndo(); toast('هؤلاء حُذفوا من قبل، فلا شيء للتراجع عنه'); return; }
     const total = docs.reduce((t, d) => t + (Number(d.amount) || 0), 0);
-    if (!confirm('سيُحذف ' + docs.length + ' متبرع أُضيفوا في آخر لصق (شهر ' + x.m + ')، بمجموع ' + fmt(total) + '. متابعة؟')) return;
+    if (!confirm('سيُحذف ' + docs.length + ' متبرع أُضيفوا في آخر لصق (شهر ' + monthLabel(x.m) + ')، بمجموع ' + fmt(total) + '. متابعة؟')) return;
     for (let i = 0; i < docs.length; i += 400) {
       const b = db.batch();
       docs.slice(i, i + 400).forEach(d => b.delete(d.ref));
@@ -1535,45 +1594,70 @@ $('btnUndoBulk').onclick = async () => {
 showUndo();
 
 $('btnBulk').onclick = async () => {
-  if (isClosed(month())) { lockedWarn(); return; }
-  const { ok, bad } = parseDonors($('bulk').value);
-  const msg = $('bmsg'), m = month();
+  const sel = month(), P = parseDonors($('bulk').value, sel), msg = $('bmsg');
   msg.className = 'err'; msg.textContent = '';
-  if (!ok.length) { msg.textContent = 'لم أجد أسطراً صالحة. اكتب في كل سطر: الاسم ثم المبلغ.'; return; }
+  if (!P.heads && isClosed(sel)) { lockedWarn(); return; }
+  if (!P.ok.length) { msg.textContent = 'لم أجد أسطراً صالحة. اكتب في كل سطر: الاسم ثم المبلغ.'; return; }
   try {
-    const known = new Map((await monthDonors(m)).map(x => [nameKey(x.name), Number(x.amount)]));
-    const fresh = [], differ = [];
-    let same = 0;
-    ok.forEach(x => {
-      const k = nameKey(x.name);
-      if (!known.has(k)) { known.set(k, x.amount); fresh.push(x); }
-      else if (known.get(k) === x.amount) same++;
-      else differ.push(x);
+    // كل شهر مذكور في عنوان يأخذ متبرعيه، وما لا عنوان له يذهب إلى الشهر المحدد
+    const groups = new Map();
+    P.secs.forEach(sc => {
+      if (!sc.rows.length && !sc.bad.length) return;
+      const tm = sc.ym || sel;
+      if (!groups.has(tm)) groups.set(tm, { rows: [], bad: [], heads: [] });
+      const g = groups.get(tm); g.rows.push(...sc.rows); g.bad.push(...sc.bad); if (sc.head) g.heads.push(sc.head);
     });
-    const left = [...differ.map(x => x.name + ' ' + x.amount), ...bad]; // تبقى في المربع
+    const plan = [], left = [], closed = [];
+    let same = 0, nDiffer = 0, nBad = 0;
+    for (const [tm, g] of groups) {
+      const keep = rows => { if (rows.length && g.heads.length) left.push(g.heads[0]); left.push(...rows); };
+      if (isClosed(tm)) { closed.push(tm); keep([...g.rows.map(x => x.name + ' ' + x.amount), ...g.bad]); continue; }
+      const known = new Map((await monthDonors(tm)).map(x => [nameKey(x.name), Number(x.amount)]));
+      const fresh = [], differ = [];
+      g.rows.forEach(x => {
+        const k = nameKey(x.name);
+        if (!known.has(k)) { known.set(k, x.amount); fresh.push(x); }
+        else if (known.get(k) === x.amount) same++;
+        else differ.push(x);
+      });
+      nDiffer += differ.length; nBad += g.bad.length;
+      keep([...differ.map(x => x.name + ' ' + x.amount), ...g.bad]); // تبقى في المربع
+      if (fresh.length) plan.push({ tm, fresh, dup: differ.length });
+    }
     const notes = [];
     if (same) notes.push('تُخطّي ' + same + ' مكرر');
-    if (differ.length) notes.push(differ.length + ' اسم مسجل بمبلغ مختلف بقي في المربع: عدّل مبلغه في الجدول، أو أضف لقباً إن كان شخصاً آخر');
-    if (bad.length) notes.push(bad.length + ' سطر غير مفهوم بقي في المربع');
-    if (fresh.length) {
-      const total = fresh.reduce((t, x) => t + x.amount, 0);
-      if (!confirm('سيتم إضافة ' + fresh.length + ' متبرع بمجموع ' + fmt(total) + ' إلى شهر ' + m +
-        (same + differ.length ? ' (ولن يُكرَّر ' + (same + differ.length) + ' اسم)' : '') + '. متابعة؟')) return;
-      const base = Date.now(), id = 'b' + base;
-      for (let i = 0; i < fresh.length; i += 400) {
-        const b = db.batch();
-        fresh.slice(i, i + 400).forEach((x, k) => b.set(db.collection('donations').doc(), {
-          month: m, name: x.name, amount: x.amount, batchId: id,
-          createdAt: firebase.firestore.Timestamp.fromMillis(base + i + k)
-        }));
-        save(b.commit());
-      }
-      bulkSet([...bulkLog(), { id, m, n: fresh.length, total }]); showUndo();
-      toast('تمت إضافة ' + fresh.length + ' متبرع ✓');
+    if (nDiffer) notes.push(nDiffer + ' اسم مسجل بمبلغ مختلف بقي في المربع: عدّل مبلغه في الجدول، أو أضف لقباً إن كان شخصاً آخر');
+    if (nBad) notes.push(nBad + ' سطر غير مفهوم بقي في المربع');
+    if (closed.length) notes.push('شهر ' + closed.map(monthLabel).join(' و') + ' مغلق فبقي متبرعوه في المربع');
+    const added = [];
+    if (plan.length) {
+      const tot = x => x.fresh.reduce((t, y) => t + y.amount, 0);
+      const dupAll = same + nDiffer;
+      const ask = P.heads || plan.length > 1
+        ? 'سيتم إضافة المتبرعين إلى الأشهر التالية:\n' + plan.map(x => '• ' + monthLabel(x.tm) + ': ' + x.fresh.length + ' متبرع، مجموعهم ' + fmt(tot(x))).join('\n') + (dupAll ? '\n(ولن يُكرَّر ' + dupAll + ' اسم)' : '') + '\nمتابعة؟'
+        : 'سيتم إضافة ' + plan[0].fresh.length + ' متبرع بمجموع ' + fmt(tot(plan[0])) + ' إلى شهر ' + monthLabel(plan[0].tm) + (dupAll ? ' (ولن يُكرَّر ' + dupAll + ' اسم)' : '') + '. متابعة؟';
+      if (!confirm(ask)) return;
+      const base = Date.now();
+      plan.forEach((pl, pi) => {
+        const id = 'b' + base + (pi ? '_' + pi : ''), at = base + pi * 100000;
+        for (let i = 0; i < pl.fresh.length; i += 400) {
+          const b = db.batch();
+          pl.fresh.slice(i, i + 400).forEach((x, k) => b.set(db.collection('donations').doc(), {
+            month: pl.tm, name: x.name, amount: x.amount, batchId: id,
+            createdAt: firebase.firestore.Timestamp.fromMillis(at + i + k)
+          }));
+          save(b.commit());
+        }
+        bulkSet([...bulkLog(), { id, m: pl.tm, n: pl.fresh.length, total: tot(pl) }]);
+        added.push(pl.fresh.length + (plan.length > 1 || pl.tm !== sel ? ' إلى ' + monthLabel(pl.tm) : ''));
+      });
+      showUndo();
+      toast('تمت إضافة ' + plan.reduce((t, x) => t + x.fresh.length, 0) + ' متبرع ✓');
+      if (plan.some(x => x.tm !== sel)) notes.push('أُضيف بعضهم إلى شهر غير المحدد الآن؛ غيّر الشهر في الأعلى لتراه');
     }
     $('bulk').value = left.join('\n');
     msg.className = left.length ? 'err' : 'ok';
-    msg.textContent = [fresh.length ? 'تمت إضافة ' + fresh.length + ' متبرع' : 'لا أسماء جديدة', ...notes].join('. ') + '.';
+    msg.textContent = [added.length ? 'تمت إضافة ' + added.join('، ') + (added.length === 1 && !/ إلى /.test(added[0]) ? ' متبرع' : '') : 'لا أسماء جديدة', ...notes].join('. ') + '.';
   } catch (e) { msg.textContent = 'تعذّر الحفظ. تحقق من الاتصال.'; }
 };
 
