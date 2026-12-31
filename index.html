@@ -1982,6 +1982,7 @@ function mvPlan(from, to, cl) {
   const before = sumCounted(netOf(allDon, allPh), counted), after = sumCounted(netOf(dA, pA), cAfter);
   return { before, after, delta: before - after };
 }
+const mvWhat = t => [t.don.length && t.don.length + ' تبرع', t.ph.length && t.ph.length + ' صيدلية', t.md.length && t.md.length + ' دواء', t.cl && 'سجل إغلاق (' + (t.cl.closed ? 'مغلق' : 'مفتوح') + ')'].filter(Boolean).join('، ');
 async function mvPreview() {
   const from = $('mvFrom').value, to = $('mvTo').value, M = $('mvmsg');
   M.className = 'err'; M.textContent = ''; $('btnMvGo').hidden = true; mvState.ok = false;
@@ -1990,7 +1991,7 @@ async function mvPreview() {
   if (!allDon || !allPh) { M.textContent = 'انتظر تحميل البيانات.'; return; }
   try {
     const f = await mvFetch(from), t = await mvFetch(to);
-    if (t.don.length || t.ph.length || t.md.length || t.cl) { M.textContent = 'شهر ' + monthLabel(to) + ' فيه بيانات. انقلها أو احذفها أولاً.'; return; }
+    if (t.don.length || t.ph.length || t.md.length || t.cl) { M.textContent = 'شهر ' + monthLabel(to) + ' فيه: ' + mvWhat(t) + '. انقلها أو احذفها أولاً.'; return; }
     if (!f.don.length && !f.ph.length && !f.md.length && !f.cl) { M.textContent = 'لا شيء في ' + monthLabel(from) + ' لينتقل.'; return; }
     const P = mvPlan(from, to, f.cl), sum = f.don.reduce((x, d) => x + (Number(d.data().amount) || 0), 0);
     mvState.ok = true; mvState.from = from; mvState.to = to;
@@ -2006,7 +2007,7 @@ async function mvRun() {
   mvState.busy = true; $('btnMvGo').disabled = true;
   try {
     const f = await mvFetch(from), t = await mvFetch(to);
-    if (t.don.length || t.ph.length || t.md.length || t.cl) { M.className = 'err'; M.textContent = 'شهر ' + monthLabel(to) + ' لم يعد فارغاً. أعد المعاينة.'; return; }
+    if (t.don.length || t.ph.length || t.md.length || t.cl) { M.className = 'err'; M.textContent = 'شهر ' + monthLabel(to) + ' فيه: ' + mvWhat(t) + '. أعد المعاينة.'; return; }
     const P = mvPlan(from, to, f.cl);
     if (!confirm('نقل ' + monthLabel(from) + ' إلى ' + monthLabel(to) + '؟\nلن يتغير مبلغ الاحتياطي، وتُضاف تسوية بقيمة ' + fmt(P.delta) + ' إن لزم.\nهل أخذت نسخة كاملة؟')) return;
     const items = [];
