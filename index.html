@@ -1781,6 +1781,8 @@ function maybeCopyMeds() {
   if (!navigator.onLine || !adminMode || copyingMeds || !medSynced || !mcLoaded || mcExists || !mstLoaded || !allMeds) return;
   const m = month();
   if (!m || m !== activeMonth() || isClosed(m)) return;
+  const [py, pk] = m.split('-').map(Number), pm = pk === 1 ? (py - 1) + '-12' : py + '-' + String(pk - 1).padStart(2, '0');
+  if (!isClosed(pm)) return; // أدوية المستفيدين تنتقل إلى الشهر التالي بعد إتمام العملية الحسابية وإغلاق الشهر السابق فقط
   copyMeds(m, true);
 }
 async function copyMeds(m, auto) {
